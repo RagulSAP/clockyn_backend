@@ -218,3 +218,6 @@ firebase-service-account.json
 
 # Face embeddings are biometric data: they live in S3, never in the repo
 known_faces/
+
+# App Runner log exports may contain personal phone numbers
+apprunner_phone_numbers.csv

@@ -1,21 +1,3 @@
-(.venv) PS F:\Tech\clockyn_backend\scripts> python .\check_welcome_email.py id=ffe812b7-8e7d-46dd-b818-40b43e4e1a14
-1. settings
-[ ok ] WELCOME_EMAIL_ENABLED='1': the feature is on in THIS environment
-[ ok ] EMAIL_USER is set (p***@gensharp.in)
-[note] AWS_SES_REGION='ap-south-1' (default ap-south-1); DB_SCHEMA='clockyn_dev'
-INFO botocore.credentials: Found credentials in environment variables.
-[ ok ] AWS credentials were found
-2. database
-INFO core_functions.db_function: Database connection pool initialized with schema: clockyn_dev
-[ ok ] connected to the database (schema clockyn_dev)
-[ ok ] users has the three welcome_email_* columns
-[FAIL] no user has id id=ffe812b7-8e7d-46dd-b818-40b43e4e1a14 and no organisation with that id has an owner: check the id (it must come from your database)
-3. Amazon SES
-INFO botocore.credentials: Found credentials in environment variables.
-[note] SES ap-south-1: may send 50000 e-mails per 24 hours, 12 sent in the last 24 hours
-[ ok ] SES is out of the sandbox (the daily limit is above 200)
-[ ok ] sender p***@gensharp.in (or its domain) is verified in SES region ap-south-1: {'p***@gensharp.in': 'Success', 'gensharp.in': 'Success'}
-4. the e-mail
-[ ok ] the e-mail renders: subject 'Welcome to Clockyn, there! Your 1-month free trial has started', 19 KB, logo inline: True
+POST /company/update-logo/96072c98-b897-41de-81ea-cc1ec18602e0 HTTP/1.1" 500 Internal Server Error
 
-1 CHECK(S) FAILED: fix the [FAIL] lines above, top to bottom
+welcome10% coupon is missing
