@@ -192,6 +192,4 @@ def cors_allow_origin(origin: Optional[str]) -> Optional[str]:
         return "*"
     if not origin:
         return None
-    if origin == "null":
-        return "null"
     return origin if origin.rstrip("/") in allowed else None

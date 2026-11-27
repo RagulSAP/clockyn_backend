@@ -1,3 +1,4 @@
-POST /company/update-logo/96072c98-b897-41de-81ea-cc1ec18602e0 HTTP/1.1" 500 Internal Server Error
-
-welcome10% coupon is missing
+AUTH_TOKEN_SECRET=3Kx9mP2vQnR7wYtL8uJhF4sBdNcEaGoI5kXzWqAeVpTyMjCrOlZbUfH1Dnxxxxx
+REQUIRE_AUTH=1
+ENFORCE_MANAGER_SCOPE=1
+OTP_BYPASS=0

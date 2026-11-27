@@ -333,13 +333,13 @@ async def update_salary_template(pay_slip_id: str, template_data: SalaryTemplate
         cursor.close()
         return_connection(conn)
 
-async def delete_salary_template(pay_slip_id: str):
-    """Delete a salary template"""
+async def delete_salary_template(pay_slip_id: str, org_id: str):
+    """Delete a salary template owned by org_id"""
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     try:
-        cursor.execute("DELETE FROM pay_slip WHERE pay_slip_id = %s", (pay_slip_id,))
+        cursor.execute("DELETE FROM pay_slip WHERE pay_slip_id = %s AND org_id = %s", (pay_slip_id, org_id))
         conn.commit()
         
         if cursor.rowcount == 0:

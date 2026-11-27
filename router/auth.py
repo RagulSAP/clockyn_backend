@@ -294,11 +294,11 @@ async def delete_gen_admin_user(email: str, request: Request):
         cursor.close()
         return_connection(conn)
 
-@router.post("/register")
+@router.post("/register", dependencies=[Depends(rate_limit.by_ip("AUTH_LOGIN"))])
 async def register_route(data: AdminRegisterRequest):
     return await admin_register_json(data, data.device_token)
 
-@router.post("/register-company")
+@router.post("/register-company", dependencies=[Depends(rate_limit.by_ip("AUTH_LOGIN"))])
 async def register_company_route(data: AdminRegisterRequest):
     return await admin_register_json(data, data.device_token)
 

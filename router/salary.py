@@ -116,9 +116,10 @@ async def update_template(pay_slip_id: str, template_data: SalaryTemplateCreate)
     return await update_salary_template(pay_slip_id, template_data)
 
 @router.delete("/template/{pay_slip_id}")
-async def delete_template(pay_slip_id: str):
+async def delete_template(pay_slip_id: str, org_id: str):
     """Delete a salary template"""
-    return await delete_salary_template(pay_slip_id)
+    await check_plan_feature(org_id, 'salary_structure', is_admin=True)
+    return await delete_salary_template(pay_slip_id, org_id)
 
 @router.get("/branches/{org_id}")
 async def get_branches(org_id: str):

@@ -24,9 +24,11 @@ async def get_staff_locations_route(
 @router.get("/history/{user_id}")
 async def get_location_history_route(
     user_id: str,
+    org_id: str = Query(..., description="Organization ID"),
     start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)")
 ):
+    await check_plan_feature(org_id, 'staff_location', is_admin=True)
     return await get_user_location_history(user_id, start_date, end_date)
 
 @router.get("/stats")

@@ -308,7 +308,7 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
                 WHERE u.user_id = %s
             """, (user_id,))
             user_info = cursor.fetchone()
-            print(f"[Notify] user_info for {user_id}: role_id={user_info.get('role_id') if user_info else None}")
+            logger.info("[Notify] user_info for %s: role_id=%s", user_id, user_info.get('role_id') if user_info else None)
 
             if user_info:
                 is_field_staff = bool(user_info.get('is_field_staff', 0))
@@ -333,7 +333,7 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
             location_str = f"{latitude},{longitude}" if latitude and longitude else None
 
             if action == "punch_in":
-                print(f"Punch-in request for user_id: {user_id}, org_id: {org_id}, latitude: {latitude}, longitude: {longitude}")
+                logger.info("Punch-in request for user_id: %s, org_id: %s", user_id, org_id)
                 # Serialize concurrent punch-ins of the same user via advisory lock (per user, not per date: an
                 # overnight session and the first punch of the new date must not run in parallel)
                 cursor.execute(
@@ -424,7 +424,7 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
                                 bg_cur.close()
                                 return_connection(bg_conn)
                     except Exception as e:
-                        print(f"Background punch-in photo upload failed: {e}")
+                        logger.warning("Background punch-in photo upload failed: %s", e)
                 asyncio.ensure_future(_save_punch_in_photo())
 
                 # Notify admin only when a staff/manager (role 2 or 3) punches in
@@ -524,7 +524,7 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
                                 bg_cur.close()
                                 return_connection(bg_conn)
                     except Exception as e:
-                        print(f"Background punch-out photo upload failed: {e}")
+                        logger.warning("Background punch-out photo upload failed: %s", e)
                 asyncio.ensure_future(_save_punch_out_photo())
 
                 punch_out_img_url = None  # URL saved in background; not needed for response

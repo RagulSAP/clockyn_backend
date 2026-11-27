@@ -1,4 +1,4 @@
-from fastapi import APIRouter, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from typing import List
 from core_functions.gen_plans_functions import check_plan_feature
 from core_functions.face_attendance_functions import (
@@ -27,9 +27,12 @@ async def face_warmup_endpoint(user_id: str):
 async def check_punch_location_endpoint(
     user_id: str = Form(...),
     latitude: float = Form(...),
-    longitude: float = Form(...)
+    longitude: float = Form(...),
+    mocked: bool = Form(False),
 ):
     """Check if user is within branch radius before face capture"""
+    if mocked:
+        raise HTTPException(status_code=422, detail="Mock GPS location detected. Please disable mock location apps and try again.")
     return await check_punch_location(user_id, latitude, longitude)
 
 
@@ -53,11 +56,13 @@ async def punch_endpoint(
     face: UploadFile = File(...),
     latitude: float = Form(None),
     longitude: float = Form(None),
-    force_accept: bool = Form(False)
+    mocked: bool = Form(False),
 ):
+    if mocked:
+        raise HTTPException(status_code=422, detail="Mock GPS location detected. Please disable mock location apps and try again.")
     await check_plan_feature(org_id, 'camera_punch', is_admin=False)
     await check_upload(face, allowed_types=IMAGES)
-    return await punch_with_face(user_id, org_id, face, action, latitude, longitude, force_accept)
+    return await punch_with_face(user_id, org_id, face, action, latitude, longitude, force_accept=False)
 
 
 @router.get("/attendance/today/{user_id}")

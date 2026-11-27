@@ -1,4 +1,7 @@
+import logging
 from fastapi import APIRouter, Query, HTTPException, Path
+
+logger = logging.getLogger(__name__)
 from core_functions.add_staff_function import (
     add_staff, get_branches, get_departments, get_managers, set_staff_status,
     get_shift_options, get_staff_detail, update_staff, delete_staff, permanently_delete_staff,
@@ -89,8 +92,9 @@ async def get_staff_count_route(org_id: str = Path(..., description="Organizatio
         )
         row = cursor.fetchone()
         return {'success': True, 'count': int(row['cnt'] or 0)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Failed to get staff count for org %s", org_id)
+        raise HTTPException(status_code=500, detail="Failed to get staff count")
     finally:
         cursor.close()
         return_connection(conn)
@@ -135,8 +139,9 @@ async def get_all_staff_route(
         
         return {"success": True, "data": staff}
         
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get staff: {str(e)}")
+    except Exception:
+        logger.exception("Failed to get staff for org %s", org_id)
+        raise HTTPException(status_code=500, detail="Failed to get staff")
     finally:
         cursor.close()
         return_connection(conn)
@@ -184,11 +189,11 @@ async def delete_staff_route(user_id: str = Path(..., description="User UUID")):
 @router.delete("/{user_id}/permanent")
 async def permanently_delete_staff_route(
     user_id: str = Path(..., description="User UUID"),
-    requested_by_role_id: int = Query(..., description="role_id of the account performing this action — must be 1 (admin)"),
 ):
     """PERMANENTLY delete a staff member and all their data from the database and S3. Irreversible."""
     validate_user_id(user_id)
-    return await permanently_delete_staff(user_id, requested_by_role_id)
+    # role enforcement is handled by ROLE_RULES (ADMIN_ONLY); pass 1 to satisfy the core check
+    return await permanently_delete_staff(user_id, requested_by_role_id=1)
 
 
 @router.put("/{user_id}/status")
