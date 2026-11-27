@@ -1,8 +1,9 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from utils import rate_limit
 from typing import List, Optional
+from core_functions.auth_dependency import current_identity
 from core_functions.requests_functions import (
     submit_leave_request,
     submit_permission_request,
@@ -60,8 +61,6 @@ class ShiftChangeRequestModel(BaseModel):
 class UpdateRequestStatusModel(BaseModel):
     request_id: str
     status: str
-    action_by: str
-    role_id: int
     leave_date: Optional[str] = None
 
 
@@ -147,14 +146,17 @@ async def get_admin_requests_api(org_id: str, status: Optional[str] = None):
 
 
 @router.post("/update-status")
-async def update_status(request: UpdateRequestStatusModel):
+async def update_status(payload: UpdateRequestStatusModel, req: Request):
+    identity = current_identity(req)
+    # fall back to a placeholder when REQUIRE_AUTH is off (dev/test only)
+    action_by = identity.user_id if identity else "unknown"
     try:
         result = update_request_status(
-            request.request_id,
-            request.status,
-            request.action_by,
-            request.role_id,
-            request.leave_date
+            payload.request_id,
+            payload.status,
+            action_by,
+            role_id=0,  # unused by update_request_status; kept for signature compat
+            leave_date=payload.leave_date,
         )
         return result
     except HTTPException:
