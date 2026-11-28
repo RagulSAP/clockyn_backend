@@ -31,12 +31,19 @@ _OTP_TABLE_MAP: dict = {
     False: ("moblie_otp_verification", "mobile_number"),
 }
 
-# Test/review accounts that bypass real SMS OTP — accepted OTP is always 123456
+# Test/review accounts — accepted OTP is always 123456 (OTP_BYPASS=1 only)
+# Keys must be lowercase (emails are normalised to lower case before lookup).
 _BYPASS_NUMBERS: dict = {
-    "7904559310": "123456",   # admin
-    "9842329027": "123456",   # admin
-    "8778783720": "123456",   # employee
-    "9876543210": "123456",   # employee
+    # SMS / OTP mode
+    "7904559310": "123456",
+    "9842329027": "123456",
+    "8778783720": "123456",
+    "9876543210": "123456",
+    # Email mode
+    "demo-admin1@clockyn.in": "123456",
+    "demo-admin2@clockyn.in": "123456",
+    "demo-emp1@clockyn.in":   "123456",
+    "demo-emp2@clockyn.in":   "123456",
 }
 
 
