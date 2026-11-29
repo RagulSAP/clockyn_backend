@@ -808,7 +808,7 @@ async def validate_otp(data: ValidateOTPRequest):
             device_token = data.device_token or str(uuid.uuid4())
             token_expires_at = get_utc_now() + timedelta(days=90)
             cursor.execute(
-                "SELECT user_id, role_id FROM users WHERE mobile_number = %s AND status = 1",
+                f"SELECT user_id, role_id FROM users WHERE {_contact_clause(data.contact, 'users')} AND status = 1",
                 (data.contact,)
             )
             user = cursor.fetchone()
