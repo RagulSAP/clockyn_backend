@@ -257,3 +257,18 @@ def test_app_py_runs_the_validation_as_a_startup_hook_and_installs_the_guard_bef
     assert source.index("_install_auth(app)") < source.index("app.include_router(health.router)")
     # the hook is registered before the migrations hook: a refused configuration must not touch the database
     assert source.index("def _validate_auth_config") < source.index("def _run_migrations_if_enabled")
+
+
+@pytest.mark.parametrize("platform", ["ios", "android"])
+def test_phone_clients_get_the_mobile_lifetime(monkeypatch, platform):
+    monkeypatch.delenv("AUTH_TOKEN_TTL_DAYS_MOBILE", raising=False)
+    monkeypatch.setenv("AUTH_TOKEN_TTL_DAYS", "7")
+    assert T.ttl_days(platform) == 3650 and T.ttl_days() == 7 and T.ttl_days("web") == 7
+    _, expires_in = T.issue_token("u", "o", 1, 0, key=KEY, platform=platform)
+    assert expires_in == 3650 * 86400
+
+
+@pytest.mark.parametrize("raw,days", [("30", 30), ("0", 3650), ("99999", 3650), ("abc", 3650), (" 365 ", 365)])
+def test_mobile_lifetime_parsing_falls_back_to_the_default(monkeypatch, raw, days):
+    monkeypatch.setenv("AUTH_TOKEN_TTL_DAYS_MOBILE", raw)
+    assert T.ttl_days("ios") == days

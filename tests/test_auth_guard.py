@@ -701,3 +701,51 @@ def test_guard_covers_included_routers_websockets_openapi_and_routes_added_after
     assert exc.value.code == 4401
     with c.websocket_connect("/orders/ws/adm?token=" + token_for("adm", "org-A", 1)):
         pass
+
+
+# ============================================================================ phone sessions do not expire by the calendar; every 401 says why
+def test_the_phone_apps_get_the_long_lifetime_and_the_web_keeps_the_normal_one(directory):
+    app = make_app()
+
+    @app.get("/issue")                     # added after install(): the guard runs first and records the calling platform
+    def issue():
+        cur = RouteCursor().add("FROM users u WHERE u.user_id", one={"auth_epoch": 0, "status": 1, "role_id": 1, "org_id": "org-A"})
+        return ad.issue_for_user(cur, "adm")
+
+    c = TestClient(app)
+    ninety, ten_years = 90 * 86400, 3650 * 86400
+    assert c.get("/issue").json()["expires_in"] == ninety                                          # a browser sends no header
+    assert c.get("/issue", headers={"X-Client-Platform": "web"}).json()["expires_in"] == ninety
+    assert c.get("/issue", headers={"X-Client-Platform": "ios"}).json()["expires_in"] == ten_years
+    assert c.get("/issue", headers={"X-Client-Platform": "ANDROID"}).json()["expires_in"] == ten_years
+    assert c.get("/issue", headers={"X-Client-Platform": "toaster"}).json()["expires_in"] == ninety  # unknown value: treated like the web
+
+
+def test_the_mobile_lifetime_can_be_set_and_does_not_touch_the_web_one(directory, monkeypatch):
+    monkeypatch.setenv("AUTH_TOKEN_TTL_DAYS_MOBILE", "400")
+    monkeypatch.setenv("AUTH_TOKEN_TTL_DAYS", "7")
+    app = make_app()
+
+    @app.get("/issue")
+    def issue():
+        cur = RouteCursor().add("FROM users u WHERE u.user_id", one={"auth_epoch": 0, "status": 1, "role_id": 3, "org_id": "org-A"})
+        return ad.issue_for_user(cur, "stf")
+
+    c = TestClient(app)
+    assert c.get("/issue", headers={"X-Client-Platform": "ios"}).json()["expires_in"] == 400 * 86400
+    assert c.get("/issue").json()["expires_in"] == 7 * 86400
+
+
+def test_a_401_logs_its_reason_so_a_surprise_sign_out_can_be_traced(client, enforced, directory, caplog):
+    caplog.set_level("WARNING", logger="auth")
+    expired = token_for("stf", "org-A", 3, now=1_000_000)
+    assert client.get("/me", headers={"Authorization": "Bearer " + expired, "X-Client-Platform": "ios"}).status_code == 401
+    assert client.get("/me").status_code == 401
+    directory.users["stf"]["epoch"] = 3
+    ad.forget_user("stf")
+    assert client.get("/me", headers=auth("stf", "org-A", 3, epoch=0)).status_code == 401
+    text = caplog.text
+    assert "auth 401: GET /me reason=expired platform=ios" in text
+    assert "auth 401: GET /me reason=no_token platform=-" in text
+    assert "token rejected: reason=revoked sub=stf (auth epoch changed" in text
+    assert "Bearer" not in text and expired not in text                       # the token itself is never logged

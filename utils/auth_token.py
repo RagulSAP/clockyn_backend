@@ -7,7 +7,10 @@ Token layout (JWT compact form, so any JWT tool can read it): `base64url(header)
 
 Environment (all read on every call, so tests and operators can change them without a restart):
   AUTH_TOKEN_SECRET        signing key, at least 32 characters. Unset/short: no token is issued and none is accepted.
-  AUTH_TOKEN_TTL_DAYS      token lifetime in days, default 90 (same as the device-token lifetime).
+  AUTH_TOKEN_TTL_DAYS      token lifetime in days, default 90 (same as the device-token lifetime). Web and unknown clients.
+  AUTH_TOKEN_TTL_DAYS_MOBILE  lifetime for the Android / iOS apps (they send the header `X-Client-Platform: android|ios`), default 3650
+                           (about ten years): a phone must not sign its user out just because time has passed. A token can still be
+                           revoked at any time (inactive user, single-device takeover, logout) through the user's auth epoch.
   REQUIRE_AUTH             1/true/yes = every non-public route needs a valid token (default off: behaviour as before).
 
 Pure functions: no database and no framework import here.
@@ -28,6 +31,9 @@ MIN_SECRET_LENGTH = 32
 CLOCK_SKEW_SECONDS = 60
 DEFAULT_TTL_DAYS = 90
 MAX_TTL_DAYS = 3650
+DEFAULT_MOBILE_TTL_DAYS = 3650
+MOBILE_PLATFORMS = ("android", "ios")
+CLIENT_PLATFORMS = MOBILE_PLATFORMS + ("web",)
 MAX_TOKEN_LENGTH = 2048          # a real token is ~200 characters; anything larger is not parsed at all
 _TRUE = ("1", "true", "yes", "on")
 
@@ -65,19 +71,27 @@ def require_auth_enabled() -> bool:
     return _clean(os.getenv("REQUIRE_AUTH")).lower() in _TRUE
 
 
-def ttl_days() -> int:
-    raw = _clean(os.getenv("AUTH_TOKEN_TTL_DAYS"))
+def _days_from_env(name: str, default: int) -> int:
+    raw = _clean(os.getenv(name))
     if not raw:
-        return DEFAULT_TTL_DAYS
+        return default
     try:
         days = int(raw)
     except ValueError:
-        logger.warning("AUTH_TOKEN_TTL_DAYS=%r is not an integer: using %d", raw, DEFAULT_TTL_DAYS)
-        return DEFAULT_TTL_DAYS
+        logger.warning("%s=%r is not an integer: using %d", name, raw, default)
+        return default
     if days < 1 or days > MAX_TTL_DAYS:
-        logger.warning("AUTH_TOKEN_TTL_DAYS=%d is outside 1..%d: using %d", days, MAX_TTL_DAYS, DEFAULT_TTL_DAYS)
-        return DEFAULT_TTL_DAYS
+        logger.warning("%s=%d is outside 1..%d: using %d", name, days, MAX_TTL_DAYS, default)
+        return default
     return days
+
+
+def ttl_days(platform: Optional[str] = None) -> int:
+    """Token lifetime in days: AUTH_TOKEN_TTL_DAYS (default 90), or for the phone apps (`platform` android / ios)
+    AUTH_TOKEN_TTL_DAYS_MOBILE (default 3650), so a phone never signs its user out by the calendar."""
+    if platform in MOBILE_PLATFORMS:
+        return _days_from_env("AUTH_TOKEN_TTL_DAYS_MOBILE", DEFAULT_MOBILE_TTL_DAYS)
+    return _days_from_env("AUTH_TOKEN_TTL_DAYS", DEFAULT_TTL_DAYS)
 
 
 def validate_auth_config() -> dict:
@@ -130,12 +144,12 @@ def _sign(signing_input: bytes, key: str) -> bytes:
 # --------------------------------------------------------------------------------------------- issue / verify
 def issue_token(user_id: str, org_id: Optional[str], role_id: int, epoch: int = 0, *,
                 now: Optional[float] = None, key: Optional[str] = None,
-                ttl_seconds: Optional[int] = None) -> Tuple[str, int]:
+                ttl_seconds: Optional[int] = None, platform: Optional[str] = None) -> Tuple[str, int]:
     """(token, expires_in seconds). Raises TokenError("invalid") when there is no usable secret."""
     key = key if key is not None else secret()
     if len(key or "") < MIN_SECRET_LENGTH:
         raise TokenError("invalid", "no usable AUTH_TOKEN_SECRET")
-    ttl = int(ttl_seconds) if ttl_seconds is not None else ttl_days() * 86400
+    ttl = int(ttl_seconds) if ttl_seconds is not None else ttl_days(platform) * 86400
     issued = int(now if now is not None else time.time())
     header = {"alg": ALGORITHM, "typ": "JWT"}
     claims = {"sub": str(user_id), "org": str(org_id) if org_id else "", "role": int(role_id),

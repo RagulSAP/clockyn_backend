@@ -19,6 +19,7 @@ Revocation: users.auth_epoch (migration 033). A token is valid only while its `e
 the user is active (status 1). The epoch is bumped when a device takeover / device-change approval signs a single-device
 user (roles 2, 3) out and when such a user logs out; admins are multi-device and are never revoked by a login or logout.
 """
+import contextvars
 import json
 import logging
 import os
@@ -40,6 +41,16 @@ logger = logging.getLogger("auth")
 DEFAULT_CACHE_SECONDS = 30.0
 ORG_REFRESH_SECONDS = 5.0          # an admin's organisation list is re-read at most this often when an id is not in it
 _clock: Callable[[], float] = time.monotonic   # tests replace it
+
+
+# The client that is calling (the Android / iOS apps send `X-Client-Platform: android|ios`; a browser sends nothing). Set by auth_guard at the
+# start of every HTTP request and read by issue_for_user, so a token issued to a phone gets the long phone lifetime (AUTH_TOKEN_TTL_DAYS_MOBILE).
+_client_platform: contextvars.ContextVar = contextvars.ContextVar("client_platform", default=None)
+
+
+def client_platform_of(conn: HTTPConnection) -> Optional[str]:
+    value = (conn.headers.get("x-client-platform") or "").strip().lower()
+    return value if value in tokens.CLIENT_PLATFORMS else None
 
 
 def cache_seconds() -> float:
@@ -351,7 +362,7 @@ def issue_for_user(cursor, user_id: str) -> dict:
         if row is None:
             return {}
         token, expires_in = tokens.issue_token(user_id, _value(row, "org_id", 3) or "", int(_value(row, "role_id", 2) or 0),
-                                               int(_value(row, "auth_epoch", 0) or 0))
+                                               int(_value(row, "auth_epoch", 0) or 0), platform=_client_platform.get())
         return {"access_token": token, "expires_in": expires_in}
     except Exception as exc:
         logger.warning("access token not issued: %s", exc.__class__.__name__)
@@ -373,7 +384,9 @@ async def identify(token: str) -> Tuple[Optional[Identity], Optional[str]]:
         return None, exc.code
     state = await get_user_state(claims["sub"])
     if state is None or state.status != 1 or state.epoch != claims["ep"]:
-        logger.debug("token revoked or user inactive: sub=%s", claims["sub"])
+        # WARNING (not debug): this is what signs a user out of the app ("Your session expired"), so the reason must be visible in the log.
+        why = "no such user" if state is None else ("user is not active (status=%s)" % state.status if state.status != 1 else "auth epoch changed (single-device takeover or logout)")
+        logger.warning("token rejected: reason=revoked sub=%s (%s)", claims["sub"], why)
         return None, "revoked"
     role = state.role_id if state.role_id in policy.ALL_ROLES else claims["role"]
     return Identity(claims["sub"], state.org_id or claims["org"], int(role), state.epoch, claims["exp"]), None
@@ -430,6 +443,7 @@ async def auth_guard(conn: HTTPConnection) -> None:
     kind = policy.classify(method, path)
     request.state.identity = None
     request.state.allowed_orgs = frozenset()
+    _client_platform.set(client_platform_of(request))
 
     identity, failure = None, None
     token = tokens.bearer_from_header(request.headers.get("authorization"))
@@ -458,6 +472,10 @@ async def auth_guard(conn: HTTPConnection) -> None:
         return                                                   # the operator mechanism of the handler decides
     # ---- REQUIRE_AUTH=1, route needs an app user
     if identity is None:
+        # A 401 signs the app user out, so say why: no token, a token that expired, a bad signature (AUTH_TOKEN_SECRET differs between tasks or
+        # was changed) or a revoked token (logged just above). Never the token itself.
+        logger.warning("auth 401: %s %s reason=%s platform=%s", method, path, failure or ("no_token" if token is None else "unknown"),
+                       request.headers.get("x-client-platform") or "-")
         raise _http_error(401, "Token expired" if failure == "expired" else "Not authenticated")
 
     needs = policy.needs_manager_permission(method, path) if identity.role_id == policy.ROLE_MANAGER else ()
