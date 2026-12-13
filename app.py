@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 import uvicorn
-from router import add_staff, auth, home, branch, company, salary, leads, manager, shift, employee, incentive, face_attendance, emp_expenses, requests, staff_location, chat, announcement, report, department, gen_orders, gen_payments, gen_plans, gen_webhook, advance, profile_photo, holiday, gen_dashboard, version, ws_badge, support, attribution, live_chat, gen_live_chat, analytics, referral
+from router import add_staff, auth, home, branch, company, salary, leads, manager, shift, employee, incentive, face_attendance, emp_expenses, requests, staff_location, chat, announcement, report, department, gen_orders, gen_payments, gen_plans, gen_webhook, advance, profile_photo, holiday, gen_dashboard, version, ws_badge, support, attribution, live_chat, gen_live_chat, analytics, referral, broadcast, gen_broadcast
 from utils import email
 from utils import branding
 from router import wages
@@ -95,6 +95,8 @@ app.include_router(ws_badge.router)
 app.include_router(support.router)
 app.include_router(live_chat.router)
 app.include_router(gen_live_chat.router)
+app.include_router(broadcast.router)
+app.include_router(gen_broadcast.router)
 app.include_router(attribution.router)
 app.include_router(analytics.router)
 app.include_router(attendance_rule.router)
@@ -175,6 +177,27 @@ def _log_user_auth_mode():
     from core_functions.auth_function import _otp_bypass_enabled
     if _otp_bypass_enabled():
         log.warning("OTP_BYPASS is enabled: the hard-coded test numbers accept the static code 123456 (OTP mode only). Do not enable this in production.")
+
+
+@app.on_event("startup")
+async def _start_broadcast_scheduler():
+    """Marketing broadcasts: a background task ticks every BROADCAST_SCHEDULER_INTERVAL seconds (default 30) and sends the due ones
+    (core_functions/broadcast_functions.py). BROADCAST_SCHEDULER=0 switches it off; it never starts under pytest. Never fatal."""
+    try:
+        from core_functions import broadcast_functions
+        broadcast_functions.start_scheduler()
+    except Exception:
+        import logging
+        logging.getLogger("broadcast").exception("broadcast: the scheduler could not be started")
+
+
+@app.on_event("shutdown")
+async def _stop_broadcast_scheduler():
+    try:
+        from core_functions import broadcast_functions
+        await broadcast_functions.stop_scheduler()
+    except Exception:
+        pass
 
 
 @app.get("/", tags=["Root"])

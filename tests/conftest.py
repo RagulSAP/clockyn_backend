@@ -45,6 +45,10 @@ def _load_test_connection() -> None:
 
 _load_test_connection()
 
+# SAFETY: the marketing-broadcast scheduler (a background task started by app.py's start-up hook) must never run under pytest: it would
+# poll the database and could send real pushes. start_scheduler() also refuses while pytest is loaded.
+os.environ["BROADCAST_SCHEDULER"] = "0"
+
 
 import pytest  # noqa: E402
 

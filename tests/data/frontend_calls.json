@@ -171,19 +171,19 @@
   },
   {
    "file": "billing.ts",
-   "line": 196,
+   "line": 197,
    "method": "POST",
    "path": "/orders/quote"
   },
   {
    "file": "billing.ts",
-   "line": 218,
+   "line": 219,
    "method": "POST",
    "path": "/payments/verify"
   },
   {
    "file": "billing.ts",
-   "line": 236,
+   "line": 237,
    "method": "GET",
    "path": "/invoice/history"
   },
@@ -228,6 +228,30 @@
    "line": 72,
    "method": "POST",
    "path": "/branch/reassign-staff"
+  },
+  {
+   "file": "broadcasts.ts",
+   "line": 56,
+   "method": "GET",
+   "path": "/broadcasts/inbox"
+  },
+  {
+   "file": "broadcasts.ts",
+   "line": 67,
+   "method": "GET",
+   "path": "/broadcasts/unread-count"
+  },
+  {
+   "file": "broadcasts.ts",
+   "line": 73,
+   "method": "PUT",
+   "path": "/broadcasts/read"
+  },
+  {
+   "file": "broadcasts.ts",
+   "line": 83,
+   "method": "PUT",
+   "path": "/broadcasts/read-all"
   },
   {
    "file": "chat.ts",
@@ -453,25 +477,25 @@
   },
   {
    "file": "face.ts",
-   "line": 52,
+   "line": 53,
    "method": "POST",
    "path": "/face/check-location"
   },
   {
    "file": "face.ts",
-   "line": 65,
+   "line": 66,
    "method": "POST",
    "path": "/face/punch"
   },
   {
    "file": "face.ts",
-   "line": 93,
+   "line": 95,
    "method": "POST",
    "path": "/face/register"
   },
   {
    "file": "face.ts",
-   "line": 108,
+   "line": 110,
    "method": "POST",
    "path": "/profile-photo/{param}"
   },
@@ -1101,31 +1125,31 @@
   },
   {
    "file": "plans.ts",
-   "line": 59,
+   "line": 67,
    "method": "GET",
    "path": "/plans/plan-status/{param}"
   },
   {
    "file": "plans.ts",
-   "line": 66,
+   "line": 74,
    "method": "GET",
    "path": "/plans/subscription/{param}"
   },
   {
    "file": "plans.ts",
-   "line": 78,
+   "line": 86,
    "method": "GET",
    "path": "/plans/get_plans"
   },
   {
    "file": "referral.ts",
-   "line": 116,
+   "line": 122,
    "method": "GET",
    "path": "/referral/{param}"
   },
   {
    "file": "referral.ts",
-   "line": 137,
+   "line": 145,
    "method": "GET",
    "path": "/referral/validate"
   },
@@ -1371,19 +1395,19 @@
   },
   {
    "file": "support.ts",
-   "line": 72,
+   "line": 12,
    "method": "GET",
    "path": "/support/videos"
   },
   {
    "file": "support.ts",
-   "line": 80,
+   "line": 20,
    "method": "GET",
    "path": "/support/faqs"
   },
   {
    "file": "support.ts",
-   "line": 94,
+   "line": 34,
    "method": "POST",
    "path": "/support/videos/{param}/view"
   },

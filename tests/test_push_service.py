@@ -193,6 +193,18 @@ def test_channel_id_and_image_come_from_env_and_arguments(monkeypatch):
     msg = fcm.posts[0][2]
     assert msg["android"]["notification"]["channel_id"] == "alerts"
     assert msg["notification"]["image"] == "https://img/x.png" and msg["android"]["notification"]["image"] == "https://img/x.png"
+    # iPhone: the picture reaches the app's Notification Service Extension (mutable-content + fcm_options.image)
+    assert msg["apns"]["fcm_options"] == {"image": "https://img/x.png"}
+    assert msg["apns"]["payload"]["aps"] == {"sound": "default", "mutable-content": 1}
+
+
+def test_a_text_push_is_not_marked_mutable(monkeypatch):
+    configure(monkeypatch)
+    fcm = Fcm(monkeypatch)
+    run(ps.send_push("tok-1", "t", "b", {}))
+    msg = fcm.posts[0][2]
+    assert "fcm_options" not in msg["apns"] and msg["apns"]["payload"]["aps"] == {"sound": "default"}
+    assert "image" not in msg["notification"] and "image" not in msg["android"]["notification"]
 
 
 def test_push_image_for_only_returns_pictures_the_shade_can_draw():

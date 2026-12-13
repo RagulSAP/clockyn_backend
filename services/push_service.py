@@ -192,6 +192,10 @@ def build_fcm_message(token: str, title: str, body: str, data: Optional[Dict[str
     if image_url:
         message["notification"]["image"] = image_url
         message["android"]["notification"]["image"] = image_url
+        # iPhone: iOS never downloads a notification picture by itself. `mutable-content` hands the notification to the app's
+        # Notification Service Extension, which reads `fcm_options.image`, downloads it and attaches it (long-press preview).
+        message["apns"]["fcm_options"] = {"image": image_url}
+        message["apns"]["payload"]["aps"]["mutable-content"] = 1
     return message
 
 
