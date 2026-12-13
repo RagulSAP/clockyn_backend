@@ -1157,8 +1157,8 @@
         },
         {
           "level": 2,
-          "text": "How does the Count Basis incentive work?",
-          "id": "how-does-the-count-basis-incentive-work"
+          "text": "How does the Target Basis incentive work?",
+          "id": "how-does-the-target-basis-incentive-work"
         },
         {
           "level": 2,
@@ -4359,7 +4359,7 @@
     {
       "slug": "incentives",
       "title": "Incentives, overtime and bonus",
-      "summary": "How to set up Count Basis and Turnover Basis incentives, overtime pay and a monthly bonus, assign them to staff, and understand how each amount is calculated.",
+      "summary": "How to set up Target Basis and Turnover Basis incentives, overtime pay and a monthly bonus, assign them to staff, and understand how each amount is calculated.",
       "category": "Pay & Expenses",
       "audience": "admin",
       "source": "guide",
@@ -4371,7 +4371,7 @@
         "overtime",
         "ot",
         "bonus",
-        "count basis",
+        "target basis",
         "turnover basis",
         "extra pay",
         "target",
@@ -4389,8 +4389,8 @@
       "headings": [
         {
           "level": 2,
-          "text": "Count Basis incentive",
-          "id": "count-basis-incentive"
+          "text": "Target Basis incentive",
+          "id": "target-basis-incentive"
         },
         {
           "level": 2,
@@ -4444,8 +4444,8 @@
         },
         {
           "level": 3,
-          "text": "Does a Count Basis incentive depend on the number of sales?",
-          "id": "does-a-count-basis-incentive-depend-on-the-number-of-sales"
+          "text": "Does a Target Basis incentive depend on the number of sales?",
+          "id": "does-a-target-basis-incentive-depend-on-the-number-of-sales"
         },
         {
           "level": 2,

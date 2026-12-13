@@ -25,7 +25,7 @@ Earnings added together:
 - Basic Salary and House Rent Allowance from the person's monthly payslip
 - Daily wages (if the person is on a Day Pay template)
 - Hourly pay (if the person is on an hourly template)
-- Incentives (Count Basis and Turnover Basis) and Bonus
+- Incentives (Target Basis and Turnover Basis) and Bonus
 - Overtime
 - Odometer allowance, approved Travel Tickets and approved Other Bills
 - Any extra earning lines you added to the payslip
@@ -41,7 +41,7 @@ If one person has more than one pay type assigned (for example a monthly payslip
 
 ## A worked example
 
-Say a staff member is on a payslip with Basic Salary ₹30,000, House Rent Allowance ₹6,000, EPF ₹1,800 and Professional Tax ₹200, plus an extra earning line "Travel Allowance" ₹1,000. In March they also have a Count Basis incentive of ₹500, a Turnover Basis incentive of 2%, a Bonus of 10% set for March, and an advance of ₹5,000 dated in March.
+Say a staff member is on a payslip with Basic Salary ₹30,000, House Rent Allowance ₹6,000, EPF ₹1,800 and Professional Tax ₹200, plus an extra earning line "Travel Allowance" ₹1,000. In March they also have a Target Basis incentive of ₹500, a Turnover Basis incentive of 2%, a Bonus of 10% set for March, and an advance of ₹5,000 dated in March.
 
 - Turnover incentive = 30,000 x 2 / 100 = ₹600
 - Bonus = 30,000 x 10 / 100 = ₹3,000

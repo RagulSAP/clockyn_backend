@@ -93,13 +93,13 @@ Open Staff Details > Day-Wise to see the punches for each day and check for miss
 ## What types of incentives are available?
 
 Open Settings > Salary Structure > Incentive / OT / Bonus > Incentive. The 'Select Incentive Type' screen offers two kinds:
-- Count Basis: a fixed Each Incentive amount.
+- Target Basis: a fixed Each Incentive amount.
 - Turnover Basis: a percentage of the Basic Salary.
 Overtime and Bonus have their own entries in the same group. After creating an incentive, use Assign Staff to choose who receives it.
 
-## How does the Count Basis incentive work?
+## How does the Target Basis incentive work?
 
-1. Open Settings > Salary Structure > Incentive / OT / Bonus > Incentive > Count Basis.
+1. Open Settings > Salary Structure > Incentive / OT / Bonus > Incentive > Target Basis.
 2. Tap Add and fill Count Upto Basic Salary, Next Count and Each Incentive.
 3. Save, then tap Assign Staff.
 Every month, the Each Incentive amount of the template is added to the earnings of each assigned staff member. You can see the result in View Staff Salary.

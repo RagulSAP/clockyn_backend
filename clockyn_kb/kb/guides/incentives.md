@@ -1,26 +1,26 @@
 ---
 title: Incentives, overtime and bonus
-summary: How to set up Count Basis and Turnover Basis incentives, overtime pay and a monthly bonus, assign them to staff, and understand how each amount is calculated.
+summary: How to set up Target Basis and Turnover Basis incentives, overtime pay and a monthly bonus, assign them to staff, and understand how each amount is calculated.
 category: Pay & Expenses
 audience: admin
 source: guide
 app_path: Settings > Salary Structure > Incentive / OT / Bonus
 plan: all
 handoff: none
-tags: incentive, overtime, ot, bonus, count basis, turnover basis, extra pay, target, over time, assign staff, bonus percentage
+tags: incentive, overtime, ot, bonus, target basis, turnover basis, extra pay, target, over time, assign staff, bonus percentage
 updated: 2026-11-15
 related: faq-payroll-and-salary, payroll-and-salary, salary-structure-and-deductions
 ---
 
 Incentives, overtime and bonus are extra amounts added to a staff member's monthly earnings. You create a template, then assign staff to it. This guide explains each type and exactly how Clockyn calculates it. The amounts appear in View Staff Salary in the Count, Turnover, OT and Bonus columns.
 
-All four types are under Settings > Salary Structure > Incentive / OT / Bonus. Incentive has two kinds (Count Basis and Turnover Basis); Overtime and Bonus have their own entries.
+All four types are under Settings > Salary Structure > Incentive / OT / Bonus. Incentive has two kinds (Target Basis and Turnover Basis); Overtime and Bonus have their own entries.
 
-## Count Basis incentive
+## Target Basis incentive
 
 A fixed amount added every month.
 
-1. Open Settings > Salary Structure > Incentive / OT / Bonus > Incentive > Count Basis.
+1. Open Settings > Salary Structure > Incentive / OT / Bonus > Incentive > Target Basis.
 2. Tap Add and fill Count Upto Basic Salary, Next Count and Each Incentive.
 3. Save, then tap Assign Staff and choose who receives it.
 
@@ -93,7 +93,7 @@ The Incentives row under Salary Reports is greyed out and not available yet. See
 
 Percentages must be between 0 and 100 with at most two decimals. Amounts can be up to 9,999,999.99.
 
-### Does a Count Basis incentive depend on the number of sales?
+### Does a Target Basis incentive depend on the number of sales?
 
 No. Clockyn adds the Each Incentive amount as a fixed monthly amount for each assigned person.
 
