@@ -1,4 +1,205 @@
-AUTH_TOKEN_SECRET=3Kx9mP2vQnR7wYtL8uJhF4sBdNcEaGoI5kXzWqAeVpTyMjCrOlZbUfH1Dnxxxxx
-REQUIRE_AUTH=1
-ENFORCE_MANAGER_SCOPE=1
-OTP_BYPASS=0
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@expo/code-signing-certificates@0.0.7',
+npm warn EBADENGINE   required: { node: '>=22.13.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/asset-utils@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/babel-plugin-codegen@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/babel-preset@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/codegen@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/community-cli-plugin@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/debugger-frontend@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/debugger-shell@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/dev-middleware@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/gradle-plugin@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/jest-preset@0.88.1',
+npm warn EBADENGINE   required: { node: '>= 22.13.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/js-polyfills@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/metro-babel-transformer@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/metro-config@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@react-native/virtualized-lists@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: '@testing-library/react-native@14.1.0',
+npm warn EBADENGINE   required: { node: '^22.13.0 || >=24' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'eslint-plugin-expo@1.2.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'expo@58.1.0',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'expo-modules-cli@0.5.0',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'expo-server@58.1.0',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-babel-transformer@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-cache@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-cache-key@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-config@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-core@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-file-map@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-minify-terser@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-resolver@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-runtime@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-source-map@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-symbolicate@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-transform-plugins@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'metro-transform-worker@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'ob1@0.87.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm warn EBADENGINE Unsupported engine {
+npm warn EBADENGINE   package: 'react-native@0.88.1',
+npm warn EBADENGINE   required: { node: '^22.13.0 || ^24.3.0 || >= 26.0.0' },
+npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
+npm warn EBADENGINE }
+npm error code EUSAGE
+npm error
+npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+npm error
+npm error Missing: typescript@5.9.3 from lock file
+npm error
+npm error Clean install a project
+npm error
+npm error Usage:
+npm error npm ci
+npm error
+npm error Options:
+npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts] [--no-audit]
+npm error [--no-bin-links] [--no-fund] [--dry-run]
+npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+npm error [-ws|--workspaces] [--include-workspace-root] [--install-links]
+npm error
+npm error aliases: clean-install, ic, install-clean, isntall-clean
+npm error
+npm error Run "npm help ci" for more info
+npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-12-13T12_48_03_133Z-debug-0.log
+Error: Process completed with exit code 1.
