@@ -1,9 +1,11 @@
 import boto3
+import json
 import os
 import logging
 import threading
 import io
 import zipfile
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -183,44 +185,180 @@ def _num_to_words(n: float) -> str:
     return (result + ' Only') if result else 'Zero'
  
  
+# ── Invoice money: how the amount the customer paid is made up ────────────────
+# gen_invoices keeps only the amount AFTER the discount (base_amount) plus the GST. The order the invoice belongs to
+# (gen_orders) keeps the rest: the discount, the credit of the previous plan, the coupon and the full price snapshot.
+# `invoice_breakdown` turns that into the lines printed on the invoice, so the e-mail, the downloaded PDF and the
+# bulk ZIP all show the same split-up:  actual amount - credit - discount = taxable amount (+ GST = total paid).
+_CENT = Decimal("0.01")
+PRICE_KEYS = ("gross_amount", "credit", "discount", "discount_label", "coupon_code")
+
+
+def _dec(value) -> Decimal:
+    """Decimal of a DB / JSON number; anything unusable counts as 0."""
+    try:
+        return Decimal(str(value)) if value is not None else Decimal(0)
+    except Exception:
+        return Decimal(0)
+
+
+def _money(value) -> Decimal:
+    return _dec(value).quantize(_CENT, ROUND_HALF_UP)
+
+
+def _pct_text(value) -> str:
+    """10 -> '10', 12.5 -> '12.5' (no trailing zeros)."""
+    return format(_dec(value).quantize(_CENT, ROUND_HALF_UP).normalize(), "f")
+
+
+def _inr(value) -> str:
+    """Amount with Indian digit grouping: 7222 -> '7,222.00', 123456.5 -> '1,23,456.50'."""
+    amount = _money(value)
+    sign = "-" if amount < 0 else ""
+    whole, frac = f"{abs(amount):.2f}".split(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        whole = ",".join(groups + [tail])
+    return f"{sign}{whole}.{frac}"
+
+
+def _snapshot(value) -> dict:
+    """gen_orders.pricing (jsonb): a dict from psycopg2, possibly a JSON string elsewhere; anything else is empty."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (str, bytes)):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def discount_label(coupon_code=None, percent=None, referral: bool = False) -> str:
+    """'Coupon SAVE10 (10% off)', 'Refer & Earn reward (15% off)' or plain 'Discount'."""
+    pct = f" ({_pct_text(percent)}% off)" if percent is not None and _dec(percent) > 0 else ""
+    code = (coupon_code or "").strip().upper()
+    if code:
+        return f"Coupon {code}{pct}"
+    if referral:
+        return f"Refer & Earn reward{pct}"
+    return f"Discount{pct}"
+
+
+def invoice_breakdown(base, order=None) -> dict:
+    """The printed lines of one invoice. ``base`` is the taxable amount that was charged (after credit and discount).
+
+    ``order`` is the gen_orders row, or any mapping with the same names: ``discount_amount``, ``credit_amount``,
+    ``coupon_code``, ``referral_reward_id`` and the ``pricing`` snapshot (its ``staff_charge`` is the actual amount and
+    ``discount_percent`` the coupon / reward percent). An order from before the price snapshot has none of these: the
+    result is then a plain invoice with no discount line.
+
+    The credit is derived as ``gross - base - discount`` so the printed lines always add up, even when the stored
+    credit was larger than the charge. Returns floats keyed by ``PRICE_KEYS``.
+    """
+    order = order or {}
+    snap = _snapshot(order.get("pricing"))
+    base_d = _money(base)
+    discount = max(Decimal(0), _money(order.get("discount_amount")))
+    stored_credit = max(Decimal(0), _money(order.get("credit_amount")))
+    if snap.get("staff_charge") is not None:
+        gross = _money(snap.get("staff_charge"))
+    else:
+        gross = base_d + discount + stored_credit
+    if gross < base_d + discount:           # a snapshot that does not add up: never print a negative credit
+        gross = base_d + discount
+    credit = gross - base_d - discount
+    code = (order.get("coupon_code") or "").strip().upper()
+    label = discount_label(code, snap.get("discount_percent"), bool(order.get("referral_reward_id"))) if discount > 0 else ""
+    return {
+        "gross_amount": float(gross),
+        "credit": float(credit),
+        "discount": float(discount),
+        "discount_label": label,
+        "coupon_code": code if discount > 0 else "",
+    }
+
+
+def invoice_price_fields(base, order, staff) -> dict:
+    """``invoice_breakdown`` plus ``item_rate``: the actual amount per charged staff, the Rate of the single line item."""
+    fields = invoice_breakdown(base, order)
+    count = max(int(staff or 1), 1)
+    fields["item_rate"] = float(_money(Decimal(str(fields["gross_amount"])) / count))
+    return fields
+
+
+def _invoice_totals(d: dict) -> dict:
+    """What the totals block prints, shared by the PDF and the e-mail so both always agree."""
+    base = _money(d.get("base_amount"))
+    discount = _money(d.get("discount"))
+    credit = _money(d.get("credit"))
+    gross = _money(d.get("gross_amount")) if d.get("gross_amount") else base + discount + credit
+    taxes = []
+    igst, cgst, sgst = _money(d.get("igst")), _money(d.get("cgst")), _money(d.get("sgst"))
+    gst_pct = _dec(d.get("gst_pct") or d.get("igst_pct") or 18)
+    if igst > 0:
+        taxes.append((f"IGST ({_pct_text(gst_pct)}%)", igst))
+    half = _pct_text(gst_pct / 2)
+    if cgst > 0:
+        taxes.append((f"CGST ({half}%)", cgst))
+    if sgst > 0:
+        taxes.append((f"SGST ({half}%)", sgst))
+    return {
+        "gross": gross, "credit": credit, "discount": discount, "base": base,
+        "discount_label": (d.get("discount_label") or "").strip(),
+        "has_deductions": discount > 0 or credit > 0,
+        "taxes": taxes,
+        "total": _money(d.get("total_amount")),
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 def _generate_invoice_pdf(invoice_data: dict) -> bytes:
     """
-    Generates a professional TAX INVOICE PDF matching the Zoho-style layout:
- 
-      • Header  : logo + company details (left)  |  TAX INVOICE (right, large)
-      • Divider line
-      • Meta    : Invoice No / Date / Terms / Due Date  |  Place of Supply
-      • Divider line
-      • Address : Bill To (left)  |  Ship To (right)
-      • Items   : # | Item & Description | Qty | Rate | Amount
-      • Bottom  : Total In Words + Terms & Conditions (left)
-                  Summary totals + system-generated note (right)
- 
+    A corporate-style TAX INVOICE (A4):
+
+      • navy rule, then logo + seller details (left) | TAX INVOICE + PAID badge (right)
+      • meta strip   : Invoice No / Invoice Date / Due Date / Place of Supply
+      • two cards    : Bill To  |  Subscription & payment (plan, staff, validity, payment and order id)
+      • line items   : # | Item & Description | Qty | Rate | Amount        (Rate x Qty = the ACTUAL amount, before any discount)
+      • bottom left  : amount in words, notes, the system-generated line
+      • bottom right : totals - actual amount, plan credit, discount (with the coupon name), taxable amount,
+                       CGST / SGST or IGST, TOTAL PAID - and a "you saved" note when a discount was applied
+
     invoice_data keys
     -----------------
-    company_name, company_address, company_gstin
-    invoice_number, payment_date, due_date, terms, place_of_supply
-    customer_name, bill_address, ship_address
+    company_gstin (the customer's), customer_name, phone_number, customer_email, bill_address
+    invoice_number, payment_date, due_date, place_of_supply, plan_name, staff_count, valid_till, payment_id, order_id
     items          : list of dicts {name, description, sac, qty, unit, rate, amount}
-    base_amount, discount, igst_pct, igst, cgst, sgst, total_amount
-    authorized_by
+    gross_amount, credit, discount, discount_label, coupon_code      (see invoice_breakdown)
+    base_amount (taxable), igst_pct, igst, cgst, sgst, total_amount
     terms_conditions, new_plan, previous_plan
     """
- 
+
     # ── Colour tokens ────────────────────────────────────────────
-    BLACK  = colors.HexColor('#000000')
-    MGRAY  = colors.HexColor('#555555')
-    LGRAY  = colors.HexColor('#888888')
-    BGRAY  = colors.HexColor('#F5F5F5')   # table header / alt-row / address bg
-    BORDER = colors.HexColor('#CCCCCC')
-    WHITE  = colors.white
-    RS     = '₹'                           # requires DejaVu font
- 
+    NAVY     = colors.HexColor('#12284C')
+    ACCENT   = colors.HexColor('#2563EB')
+    INK      = colors.HexColor('#1F2937')
+    MUTED    = colors.HexColor('#6B7280')
+    LINE     = colors.HexColor('#E5E7EB')
+    SOFT     = colors.HexColor('#F4F7FB')
+    GREEN    = colors.HexColor('#15803D')
+    GREEN_BG = colors.HexColor('#ECFDF3')
+    WHITE    = colors.white
+    RS       = '₹' if _FONT != 'Helvetica' else 'Rs.'      # the rupee glyph needs a TrueType font (DejaVu / Arial)
+
     PAGE_W = A4[0] - 30 * mm   # 180 mm usable width
- 
+    d = invoice_data
+
     LOGO_PATH = branding.logo_path()   # static/<BRAND_LOGO_FILE>; text mark when the file is absent
- 
+
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer, pagesize=A4,
@@ -228,9 +366,9 @@ def _generate_invoice_pdf(invoice_data: dict) -> bytes:
         topMargin=12 * mm, bottomMargin=12 * mm,
     )
     story = []
- 
-    # ── Style helper ──────────────────────────────────────────────
-    def ps(name, size, bold=False, color=BLACK, align=TA_LEFT, leading=None):
+
+    # ── Helpers ───────────────────────────────────────────────────
+    def ps(name, size, bold=False, color=INK, align=TA_LEFT, leading=None):
         return ParagraphStyle(
             name, fontSize=size,
             fontName=_FONT_BOLD if bold else _FONT,
@@ -238,397 +376,568 @@ def _generate_invoice_pdf(invoice_data: dict) -> bytes:
             leading=leading or size * 1.35,
             spaceAfter=0, spaceBefore=0,
         )
- 
+
+    def money(value):
+        return f'{RS} {_inr(value)}'
+
+    def esc(value):
+        return _xml(str(value)) if value not in (None, '') else ''
+
+    def multiline(value):
+        return '<br/>'.join(_xml(line) for line in str(value or '').split('\n'))
+
+    def no_pad(extra=None):
+        base = [('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]
+        return TableStyle(base + (extra or []))
+
     # ═════════════════════════════════════════════════════════════
-    # 1.  HEADER  —  logo + company (left)  |  TAX INVOICE (right)
+    # 1.  NAVY RULE + HEADER  -  logo + seller (left)  |  TAX INVOICE + PAID (right)
     # ═════════════════════════════════════════════════════════════
+    story.append(Table([['']], colWidths=[PAGE_W], rowHeights=[2.4 * mm],
+                       style=[('BACKGROUND', (0, 0), (-1, -1), NAVY)]))
+    story.append(Spacer(1, 5 * mm))
+
     # Use os.path.exists to avoid lazy-load exception from RLImage
     if os.path.exists(LOGO_PATH):
-        logo_el = RLImage(LOGO_PATH, width=20 * mm, height=20 * mm, kind='proportional')
+        logo_el = RLImage(LOGO_PATH, width=18 * mm, height=18 * mm, kind='proportional')
     else:
-        logo_el = Paragraph(f'<b>{_xml(branding.initials())}</b>', ps('gi', 16, bold=True,
-                                            color=colors.HexColor('#2563EB')))
- 
+        logo_el = Paragraph(f'<b>{_xml(branding.initials())}</b>', ps('gi', 16, bold=True, color=ACCENT))
+
     # Customer GSTIN (when the caller supplies one) is printed under Bill To below; the seller's own
     # legal-entity lines come from branding (SELLER_* env values), never from the invoice data.
-    company_gstin = invoice_data.get('company_gstin', '')
+    company_gstin = d.get('company_gstin', '')
 
     addr_text = '<br/>'.join(_xml(line) for line in _seller_lines())
+    seller_block = Table(
+        [[Paragraph(f'<b>{_xml(branding.seller_name())}</b>', ps('cn', 11, bold=True, color=NAVY))],
+         [Paragraph(addr_text, ps('ca', 7, color=MUTED, leading=10))]],
+        colWidths=[105 * mm],
+    )
+    seller_block.setStyle(no_pad([('TOPPADDING', (0, 1), (-1, 1), 2)]))
 
-    company_block = Table(
-        [[Paragraph(f'<b>{_xml(branding.seller_name())}</b>',
-                    ps('cn', 10, bold=True, color=BLACK))],
-         [Paragraph(addr_text, ps('ca', 7, color=MGRAY, leading=10))]],
-        colWidths=[108 * mm],
+    left_block = Table([[logo_el, seller_block]], colWidths=[22 * mm, 105 * mm])
+    left_block.setStyle(no_pad([('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
+
+    paid_badge = Table([['', Paragraph('PAID', ps('pd', 8, bold=True, color=WHITE, align=TA_CENTER))]],
+                       colWidths=[35 * mm, 18 * mm])
+    paid_badge.setStyle(TableStyle([
+        ('BACKGROUND', (1, 0), (1, 0), GREEN), ('ROUNDEDCORNERS', [3, 3, 3, 3]),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 2.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    right_block = Table(
+        [[Paragraph('TAX INVOICE', ps('ti', 20, bold=True, color=NAVY, align=TA_RIGHT))],
+         [Spacer(1, 1.5 * mm)],
+         [paid_badge]],
+        colWidths=[53 * mm],
     )
-    company_block.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 1),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 1),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-    ]))
- 
-    left_block = Table([[logo_el, company_block]], colWidths=[22 * mm, 108 * mm])
-    left_block.setStyle(TableStyle([
-        ('VALIGN',       (0, 0), (-1, -1), 'MIDDLE'),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (0, -1),  3),
-        ('RIGHTPADDING', (1, 0), (1, -1),  4),
-        ('TOPPADDING',   (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 0),
-    ]))
- 
-    header = Table(
-        [[left_block,
-          Paragraph('TAX INVOICE', ps('ti', 24, color=BLACK, align=TA_RIGHT))]],
-        colWidths=[135 * mm, 65 * mm],
-    )
-    header.setStyle(TableStyle([
-        ('VALIGN',       (0, 0), (-1, -1), 'TOP'),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-        ('TOPPADDING',   (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 0),
-    ]))
+    right_block.setStyle(no_pad())
+
+    header = Table([[left_block, right_block]], colWidths=[127 * mm, 53 * mm])
+    header.setStyle(no_pad([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
     story.append(header)
-    story.append(Spacer(1, 4 * mm))
-    story.append(HRFlowable(width='100%', thickness=0.8, color=BORDER))
-    story.append(Spacer(1, 3 * mm))
- 
+    story.append(Spacer(1, 5 * mm))
+
     # ═════════════════════════════════════════════════════════════
-    # 2.  INVOICE META
+    # 2.  META STRIP
     # ═════════════════════════════════════════════════════════════
-    invoice_number  = invoice_data.get('invoice_number', 'N/A')
-    payment_date    = invoice_data.get('payment_date', 'N/A')
-    due_date        = invoice_data.get('due_date', payment_date)
-    terms           = invoice_data.get('terms', 'Net 0')
-    place_of_supply = invoice_data.get('place_of_supply') or branding.seller_place_of_supply() or 'N/A'
- 
-    def mrow(label, value):
-        return [Paragraph(label, ps(f'ml_{label}', 8, color=MGRAY)),
-                Paragraph(f': {value}', ps(f'mv_{label}', 8, bold=True, color=BLACK))]
- 
-    meta_left = Table(
-        [mrow('Invoice No.',   invoice_number),
-         mrow('Invoice Date',  payment_date),
-         mrow('Terms',         terms),
-         mrow('Due Date',      due_date)],
-        colWidths=[30 * mm, 65 * mm],
+    payment_date    = d.get('payment_date', 'N/A')
+    place_of_supply = d.get('place_of_supply') or branding.seller_place_of_supply() or 'N/A'
+
+    def meta_cell(label, value):
+        return [Paragraph(label.upper(), ps(f'ml_{label}', 6.5, bold=True, color=MUTED)),
+                Spacer(1, 1 * mm),
+                Paragraph(esc(value), ps(f'mv_{label}', 9, bold=True, color=INK))]
+
+    meta = Table(
+        [[meta_cell('Invoice No.',     d.get('invoice_number', 'N/A')),
+          meta_cell('Invoice Date',    payment_date),
+          meta_cell('Due Date',        d.get('due_date', payment_date)),
+          meta_cell('Place of Supply', place_of_supply)]],
+        colWidths=[45 * mm] * 4,
     )
-    meta_left.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 2),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 2),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-    ]))
- 
-    meta_right = Table(
-        [[Paragraph('Place Of Supply', ps('posl', 8, color=MGRAY)),
-          Paragraph(f': {place_of_supply}', ps('posv', 8, bold=True, color=BLACK))]],
-        colWidths=[30 * mm, 55 * mm],
-    )
-    meta_right.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 2),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 2),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-    ]))
- 
-    story.append(Table(
-        [[meta_left, meta_right]], colWidths=[95 * mm, 85 * mm],
-        style=[('VALIGN',      (0, 0), (-1, -1), 'TOP'),
-               ('LEFTPADDING', (0, 0), (-1, -1), 0),
-               ('RIGHTPADDING',(0, 0), (-1, -1), 0),
-               ('TOPPADDING',  (0, 0), (-1, -1), 0),
-               ('BOTTOMPADDING',(0,0), (-1, -1), 0)],
-    ))
-    story.append(Spacer(1, 3 * mm))
-    story.append(HRFlowable(width='100%', thickness=0.8, color=BORDER))
-    story.append(Spacer(1, 3 * mm))
- 
-    # ═════════════════════════════════════════════════════════════
-    # 3.  BILL TO  |  SHIP TO
-    # ═════════════════════════════════════════════════════════════
-    customer_name = invoice_data.get('customer_name', 'N/A')
-    bill_address  = invoice_data.get('bill_address', 'N/A')
-    ship_address  = invoice_data.get('ship_address', bill_address)
-    HW = PAGE_W / 2
- 
-    bill_c = Table(
-        [[Paragraph('<b>Bill To</b>', ps('bth', 9, bold=True, color=BLACK))],
-         [Spacer(1, 1 * mm)],
-         [Paragraph(f'<b>{customer_name}</b>', ps('bn', 9, bold=True, color=BLACK))],
-         [Paragraph(bill_address.replace('\n', '<br/>'), ps('ba', 8, color=MGRAY, leading=12))]]
-        + ([[Paragraph(f'GSTIN: {_xml(company_gstin)}', ps('bg', 8, color=MGRAY, leading=12))]]
-           if company_gstin else []),
-        colWidths=[HW - 14 * mm],
-    )
-    bill_c.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 1),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 1),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-    ]))
- 
-    ship_c = Table(
-        [[Paragraph('<b>Ship To</b>', ps('sth', 9, bold=True, color=BLACK))],
-         [Spacer(1, 1 * mm)],
-         [Paragraph(ship_address.replace('\n', '<br/>'), ps('sa', 8, color=MGRAY, leading=12))]],
-        colWidths=[HW - 14 * mm],
-    )
-    ship_c.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 1),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 1),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-    ]))
- 
-    addr_card = Table([[bill_c, ship_c]], colWidths=[HW, HW])
-    addr_card.setStyle(TableStyle([
-        ('BOX',          (0, 0), (-1, -1), 0.5, BORDER),
-        ('BACKGROUND',   (0, 0), (-1, -1), BGRAY),
-        ('LINEAFTER',    (0, 0), (0, -1),  0.5, BORDER),
-        ('TOPPADDING',   (0, 0), (-1, -1), 8),
+    meta.setStyle(TableStyle([
+        ('BACKGROUND',   (0, 0), (-1, -1), SOFT),
+        ('ROUNDEDCORNERS', [4, 4, 4, 4]),
+        ('LINEAFTER',    (0, 0), (-2, -1), 0.5, LINE),
+        ('TOPPADDING',   (0, 0), (-1, -1), 7),
         ('BOTTOMPADDING',(0, 0), (-1, -1), 8),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 10),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+        ('LEFTPADDING',  (0, 0), (-1, -1), 9),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
         ('VALIGN',       (0, 0), (-1, -1), 'TOP'),
     ]))
-    story.append(addr_card)
-    story.append(Spacer(1, 4 * mm))
- 
+    story.append(meta)
+    story.append(Spacer(1, 5 * mm))
+
     # ═════════════════════════════════════════════════════════════
-    # 4.  LINE ITEMS  —  # | Item & Description | Qty | Rate | Amount
+    # 3.  BILL TO  |  SUBSCRIPTION & PAYMENT
     # ═════════════════════════════════════════════════════════════
-    items    = invoice_data.get('items', [])
-    COL_W    = [8 * mm, 90 * mm, 22 * mm, 28 * mm, 32 * mm]
- 
+    customer_name = d.get('customer_name', 'N/A')
+    bill_address  = d.get('bill_address', 'N/A')
+    CARD_W = 88 * mm
+
+    bill_rows = [[Paragraph('BILL TO', ps('bth', 6.5, bold=True, color=ACCENT))],
+                 [Paragraph(f'<b>{esc(customer_name)}</b>', ps('bn', 10, bold=True, color=INK, leading=13))]]
+    if d.get('phone_number'):
+        bill_rows.append([Paragraph(f'Phone: {esc(d["phone_number"])}', ps('bp', 8, color=MUTED, leading=12))])
+    contact_email = d.get('customer_email') or d.get('email')
+    if contact_email:
+        bill_rows.append([Paragraph(f'Email: {esc(contact_email)}', ps('be', 8, color=MUTED, leading=12))])
+    bill_rows.append([Paragraph(multiline(bill_address), ps('ba', 8, color=MUTED, leading=12))])
+    if company_gstin:
+        bill_rows.append([Paragraph(f'GSTIN: {_xml(company_gstin)}', ps('bg', 8, color=MUTED, leading=12))])
+    def card(rows, row_pad, extra=0):
+        """A bordered card; `extra` stretches the bottom so two cards side by side get the same height."""
+        tbl = Table(rows, colWidths=[CARD_W])
+        tbl.setStyle(TableStyle([
+            ('BOX', (0, 0), (-1, -1), 0.6, LINE), ('ROUNDEDCORNERS', [4, 4, 4, 4]),
+            ('LEFTPADDING', (0, 0), (-1, -1), 10), ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+            ('TOPPADDING', (0, 0), (-1, -1), row_pad), ('BOTTOMPADDING', (0, 0), (-1, -1), row_pad),
+            ('TOPPADDING', (0, 0), (-1, 0), 8), ('BOTTOMPADDING', (0, -1), (-1, -1), 8 + extra),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ]))
+        return tbl
+
+    bill_c = card(bill_rows, 1.5)
+
+    details = [('Plan', d.get('plan_name')), ('Staff', d.get('staff_count')), ('Valid till', d.get('valid_till')),
+               ('Payment ID', d.get('payment_id')), ('Order ID', d.get('order_id'))]
+    detail_rows = [[Paragraph(label, ps(f'dl_{label}', 7.5, color=MUTED)),
+                    Paragraph(f'<b>{esc(value)}</b>', ps(f'dv_{label}', 7.5, bold=True, color=INK))]
+                   for label, value in details if value not in (None, '', 'N/A')]
+    pay_rows = [[Paragraph('SUBSCRIPTION &amp; PAYMENT', ps('sph', 6.5, bold=True, color=ACCENT))]]
+    if detail_rows:
+        inner = Table(detail_rows, colWidths=[22 * mm, CARD_W - 20 - 22 * mm])
+        inner.setStyle(no_pad([('TOPPADDING', (0, 0), (-1, -1), 2.2), ('BOTTOMPADDING', (0, 0), (-1, -1), 2.2),
+                               ('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+        pay_rows.append([inner])
+    pay_c = card(pay_rows, 0)
+    gap = bill_c.wrap(CARD_W, 10000)[1] - pay_c.wrap(CARD_W, 10000)[1]
+    if gap > 0.5:
+        pay_c = card(pay_rows, 0, gap)
+    elif gap < -0.5:
+        bill_c = card(bill_rows, 1.5, -gap)
+
+    cards = Table([[bill_c, '', pay_c]], colWidths=[CARD_W, PAGE_W - 2 * CARD_W, CARD_W])
+    cards.setStyle(no_pad([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+    story.append(cards)
+    story.append(Spacer(1, 6 * mm))
+
+    # ═════════════════════════════════════════════════════════════
+    # 4.  LINE ITEMS  -  # | Item & Description | Qty | Rate | Amount
+    # ═════════════════════════════════════════════════════════════
+    items = d.get('items', [])
+    COL_W = [9 * mm, 85 * mm, 20 * mm, 32 * mm, 34 * mm]
+
     def th(text, align=TA_LEFT):
-        return Paragraph(f'<b>{text}</b>', ps(f'th_{text}', 8, bold=True, color=BLACK, align=align))
- 
-    rows = [[th('#'), th('Item & Description'), th('Qty', TA_CENTER),
+        return Paragraph(f'<b>{text}</b>', ps(f'th_{text}', 8, bold=True, color=WHITE, align=align))
+
+    rows = [[th('#', TA_CENTER), th('Item &amp; Description'), th('Qty', TA_CENTER),
              th('Rate', TA_RIGHT), th('Amount', TA_RIGHT)]]
- 
+
     for idx, item in enumerate(items, 1):
         # Description cell: bold name + sub-text description + SAC
-        desc = f'<b>{item.get("name", "")}</b>'
+        desc = f'<b>{esc(item.get("name", ""))}</b>'
         if item.get('description'):
-            desc += f'<br/><font size="7.5" color="#555555">{item["description"]}</font>'
+            desc += f'<br/><font size="7.5" color="#6B7280">{esc(item["description"])}</font>'
         if item.get('sac'):
-            desc += f'<br/><font size="7" color="#888888">SAC: {item["sac"]}</font>'
- 
+            desc += f'<br/><font size="7" color="#9CA3AF">SAC: {esc(item["sac"])}</font>'
+
         # Qty cell: number + unit on second line
-        qty = str(item.get('qty', ''))
+        qty = esc(item.get('qty', ''))
         if item.get('unit'):
-            qty += f'<br/><font size="7" color="#888888">{item["unit"]}</font>'
- 
+            qty += f'<br/><font size="7" color="#9CA3AF">{esc(item["unit"])}</font>'
+
         rows.append([
-            Paragraph(str(idx),                    ps(f'n{idx}', 8, color=MGRAY, align=TA_CENTER)),
-            Paragraph(desc,                        ps(f'd{idx}', 8, color=BLACK, leading=12)),
-            Paragraph(qty,                         ps(f'q{idx}', 8, color=BLACK, align=TA_CENTER)),
-            Paragraph(f'{item.get("rate",0):,.2f}',   ps(f'r{idx}', 8, color=BLACK, align=TA_RIGHT)),
-            Paragraph(f'{item.get("amount",0):,.2f}', ps(f'a{idx}', 8, color=BLACK, align=TA_RIGHT)),
+            Paragraph(str(idx),                  ps(f'n{idx}', 8, color=MUTED, align=TA_CENTER)),
+            Paragraph(desc,                      ps(f'd{idx}', 8, color=INK, leading=12)),
+            Paragraph(qty,                       ps(f'q{idx}', 8, color=INK, align=TA_CENTER)),
+            Paragraph(_inr(item.get('rate', 0)),   ps(f'r{idx}', 8, color=INK, align=TA_RIGHT)),
+            Paragraph(_inr(item.get('amount', 0)), ps(f'a{idx}', 8, bold=True, color=INK, align=TA_RIGHT)),
         ])
- 
+
     item_style = [
-        ('BACKGROUND',   (0, 0), (-1, 0),  BGRAY),
-        ('BOX',          (0, 0), (-1, -1), 0.5, BORDER),
-        ('INNERGRID',    (0, 0), (-1, -1), 0.3, BORDER),
-        ('LINEBELOW',    (0, 0), (-1, 0),  0.8, BORDER),
+        ('BACKGROUND',   (0, 0), (-1, 0),  NAVY),
+        ('ROUNDEDCORNERS', [4, 4, 0, 0]),
+        ('LINEBELOW',    (0, 1), (-1, -1), 0.5, LINE),
         ('VALIGN',       (0, 0), (-1, -1), 'TOP'),
-        ('TOPPADDING',   (0, 0), (-1, -1), 6),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 6),
+        ('VALIGN',       (0, 0), (-1, 0),  'MIDDLE'),
+        ('TOPPADDING',   (0, 0), (-1, 0),  7),
+        ('BOTTOMPADDING',(0, 0), (-1, 0),  7),
+        ('TOPPADDING',   (0, 1), (-1, -1), 8),
+        ('BOTTOMPADDING',(0, 1), (-1, -1), 8),
         ('LEFTPADDING',  (0, 0), (-1, -1), 6),
         ('RIGHTPADDING', (0, 0), (-1, -1), 6),
     ]
-    # Alternate row shading for data rows
-    for r in range(1, len(rows)):
-        if r % 2 == 0:
-            item_style.append(('BACKGROUND', (0, r), (-1, r), BGRAY))
- 
     items_tbl = Table(rows, colWidths=COL_W)
     items_tbl.setStyle(TableStyle(item_style))
     story.append(items_tbl)
-    story.append(Spacer(1, 4 * mm))
- 
+    story.append(Spacer(1, 5 * mm))
+
     # ═════════════════════════════════════════════════════════════
     # 5.  BOTTOM SECTION
-    #     Left : Total In Words  +  Terms & Conditions / New Plan / Previous Plan
-    #     Right: Summary totals  +  system-generated note
+    #     Left : amount in words, payment note, terms / plan notes, system-generated line
+    #     Right: totals + "you saved" note
     # ═════════════════════════════════════════════════════════════
-    base_amount  = float(invoice_data.get('base_amount',  0))
-    discount     = float(invoice_data.get('discount',     0))
-    igst_pct     = invoice_data.get('igst_pct', 0)
-    igst         = float(invoice_data.get('igst',         0))
-    cgst         = float(invoice_data.get('cgst',         0))
-    sgst         = float(invoice_data.get('sgst',         0))
-    total_amount = float(invoice_data.get('total_amount', 0))
-    terms_text   = invoice_data.get('terms_conditions', '')
-    new_plan     = invoice_data.get('new_plan', '')
-    prev_plan    = invoice_data.get('previous_plan', '')
-    amount_words = _num_to_words(total_amount)
- 
+    totals       = _invoice_totals(d)
+    terms_text   = d.get('terms_conditions', '')
+    new_plan     = d.get('new_plan', '')
+    prev_plan    = d.get('previous_plan', '')
+    amount_words = _num_to_words(float(totals['total']))
+
     # ── Left column ───────────────────────────────────────────────
     lrows = [
-        [Paragraph('<b>Total In Words</b>', ps('tiwh', 8, bold=True, color=BLACK))],
-        [Paragraph(f'<i>{amount_words}</i>', ps('tiwv', 8, color=BLACK, leading=12))],
-        [Spacer(1, 4 * mm)],
+        [Paragraph('AMOUNT IN WORDS', ps('tiwh', 6.5, bold=True, color=ACCENT))],
+        [Paragraph(f'<i>{esc(amount_words)}</i>', ps('tiwv', 8.5, color=INK, leading=12))],
+        [Spacer(1, 3 * mm)],
     ]
- 
+    if payment_date and payment_date != 'N/A':
+        lrows.append([Paragraph('PAYMENT', ps('pnh', 6.5, bold=True, color=ACCENT))])
+        lrows.append([Paragraph(f'Payment received on {esc(payment_date)}.', ps('pnv', 8, color=MUTED, leading=12))])
+        lrows.append([Spacer(1, 3 * mm)])
+
     if terms_text or new_plan or prev_plan:
-        lrows.append([Paragraph('<b>Terms &amp; Conditions</b>',
-                                ps('tch', 8, bold=True, color=BLACK))])
+        lrows.append([Paragraph('TERMS &amp; CONDITIONS', ps('tch', 6.5, bold=True, color=ACCENT))])
         for line in (terms_text or '').split('\n'):
             if line.strip():
-                lrows.append([Paragraph(line.strip(), ps('tcv', 8, color=MGRAY, leading=12))])
- 
+                lrows.append([Paragraph(esc(line.strip()), ps('tcv', 8, color=MUTED, leading=12))])
+
         if new_plan:
             lrows.append([Spacer(1, 2 * mm)])
-            lrows.append([Paragraph('<b>New Plan</b>', ps('nph', 8, bold=True, color=BLACK))])
+            lrows.append([Paragraph('<b>New Plan</b>', ps('nph', 8, bold=True, color=INK))])
             for line in new_plan.split('\n'):
                 if line.strip():
-                    lrows.append([Paragraph(line.strip(), ps('npv', 8, color=MGRAY, leading=12))])
- 
+                    lrows.append([Paragraph(esc(line.strip()), ps('npv', 8, color=MUTED, leading=12))])
+
         if prev_plan:
             lrows.append([Spacer(1, 2 * mm)])
             for line in prev_plan.split('\n'):
                 if line.strip():
-                    lrows.append([Paragraph(line.strip(), ps('ppv', 8, color=MGRAY, leading=12))])
- 
-    left_tbl = Table(lrows, colWidths=[97 * mm])
-    left_tbl.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 2),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 2),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 8),
-        ('VALIGN',       (0, 0), (-1, -1), 'TOP'),
-    ]))
- 
-    # ── Summary totals ────────────────────────────────────────────
+                    lrows.append([Paragraph(esc(line.strip()), ps('ppv', 8, color=MUTED, leading=12))])
+        lrows.append([Spacer(1, 3 * mm)])
+
+    # No signature image: the invoice is system generated.
+    lrows.append([Paragraph('This is system generated invoice, no sign required',
+                            ps('sl', 7.5, color=MUTED, leading=11))])
+
+    left_tbl = Table(lrows, colWidths=[93 * mm])
+    left_tbl.setStyle(no_pad([('TOPPADDING', (0, 0), (-1, -1), 1.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 1.5),
+                              ('RIGHTPADDING', (0, 0), (-1, -1), 8), ('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+
+    # ── Totals ────────────────────────────────────────────────────
+    def label(text, sub=None, color=INK):
+        markup = esc(text)
+        if sub:
+            markup += f'<br/><font size="7" color="#15803D">{esc(sub)}</font>'
+        return Paragraph(markup, ps('tl', 8.5, color=color, leading=11))
+
+    def value(text, color=INK, bold=False, size=8.5):
+        return Paragraph(text, ps('tv', size, bold=bold, color=color, align=TA_RIGHT, leading=11))
+
     srows = []
-    srows.append([Paragraph('Sub Total', ps('ss', 8, color=BLACK)),
-                  Paragraph(f'{base_amount:,.2f}', ps('sv', 8, color=BLACK, align=TA_RIGHT))])
- 
-    if discount:
-        srows.append([Paragraph('Discount', ps('ds', 8, color=BLACK)),
-                      Paragraph(f'(-) {discount:,.2f}', ps('dv', 8, color=BLACK, align=TA_RIGHT))])
- 
-    if igst:
-        lbl = f'IGST{igst_pct} ({igst_pct}%)' if igst_pct else 'IGST'
-        srows.append([Paragraph(lbl, ps('is', 8, color=BLACK)),
-                      Paragraph(f'{igst:,.2f}', ps('iv', 8, color=BLACK, align=TA_RIGHT))])
- 
-    if cgst:
-        srows.append([Paragraph('CGST (9%)', ps('cs2', 8, color=BLACK)),
-                      Paragraph(f'{cgst:,.2f}', ps('cv2', 8, color=BLACK, align=TA_RIGHT))])
- 
-    if sgst:
-        srows.append([Paragraph('SGST (9%)', ps('gs2', 8, color=BLACK)),
-                      Paragraph(f'{sgst:,.2f}', ps('gv2', 8, color=BLACK, align=TA_RIGHT))])
- 
-    srows.append([
-        Paragraph('<b>Total</b>', ps('ts', 10, bold=True, color=BLACK)),
-        Paragraph(f'<b>{RS} {total_amount:,.2f}</b>',
-                  ps('tv', 10, bold=True, color=BLACK, align=TA_RIGHT)),
-    ])
- 
+    srows.append([label('Actual Amount' if totals['has_deductions'] else 'Sub Total'), value(money(totals['gross']))])
+    if totals['credit'] > 0:
+        srows.append([label('Less: Credit of previous plan'), value(f'(-) {money(totals["credit"])}')])
+    if totals['discount'] > 0:
+        srows.append([label('Less: Discount', totals['discount_label'], GREEN),
+                      value(f'(-) {money(totals["discount"])}', GREEN)])
+    if totals['has_deductions']:
+        srows.append([label('Taxable Amount'), value(money(totals['base']), bold=True)])
+    for tax_label, tax_amount in totals['taxes']:
+        srows.append([label(tax_label), value(money(tax_amount))])
+    n_body = len(srows)
+    srows.append([Paragraph('<b>Total Paid</b>', ps('ts', 10, bold=True, color=WHITE)),
+                  Paragraph(f'<b>{money(totals["total"])}</b>', ps('tt', 11, bold=True, color=WHITE, align=TA_RIGHT))])
+
     sum_style = [
-        ('BOX',          (0, 0), (-1, -1), 0.5, BORDER),
-        ('LINEABOVE',    (0, -1),(-1, -1), 0.8, BORDER),
         ('TOPPADDING',   (0, 0), (-1, -1), 5),
         ('BOTTOMPADDING',(0, 0), (-1, -1), 5),
         ('LEFTPADDING',  (0, 0), (-1, -1), 8),
         ('RIGHTPADDING', (0, 0), (-1, -1), 8),
-        ('ALIGN',        (1, 0), (1, -1),  'RIGHT'),
         ('VALIGN',       (0, 0), (-1, -1), 'MIDDLE'),
+        ('BACKGROUND',   (0, n_body), (-1, n_body), NAVY),
+        ('TOPPADDING',   (0, n_body), (-1, n_body), 8),
+        ('BOTTOMPADDING',(0, n_body), (-1, n_body), 8),
+        ('ROUNDEDCORNERS', [0, 0, 4, 4]),
     ]
-    for r in range(len(srows) - 1):
-        sum_style.append(('LINEBELOW', (0, r), (-1, r), 0.3, BORDER))
- 
-    sum_tbl = Table(srows, colWidths=[45 * mm, 36 * mm])
+    for r in range(n_body):
+        sum_style.append(('LINEBELOW', (0, r), (-1, r), 0.5, LINE))
+    sum_tbl = Table(srows, colWidths=[47 * mm, 35 * mm])
     sum_tbl.setStyle(TableStyle(sum_style))
 
-        # ── System-generated note ──────────────────────────────────────
-    # No signature image: the invoice is system generated.
-    sig_tbl = Table(
-        [[Paragraph('This is system generated invoice, no sign required',
-                    ps('sl', 8, color=MGRAY, align=TA_CENTER, leading=11))]],
-        colWidths=[81 * mm],
-    )
-    sig_tbl.setStyle(TableStyle([
-        ('BOX',          (0, 0), (-1, -1), 0.5, BORDER),
-        ('TOPPADDING',   (0, 0), (-1, -1), 8),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 8),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-        ('ALIGN',        (0, 0), (-1, -1), 'CENTER'),
-        ('VALIGN',       (0, 0), (-1, -1), 'MIDDLE'),
-    ]))
- 
-    right_tbl = Table(
-        [[sum_tbl], [Spacer(1, 4 * mm)], [sig_tbl]],
-        colWidths=[81 * mm],
-    )
-    right_tbl.setStyle(TableStyle([
-        ('TOPPADDING',   (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING',(0, 0), (-1, -1), 0),
-        ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-        ('VALIGN',       (0, 0), (-1, -1), 'TOP'),
-    ]))
- 
-    story.append(Table(
-        [[left_tbl, right_tbl]], colWidths=[99 * mm, 81 * mm],
-        style=[('VALIGN',       (0, 0), (-1, -1), 'TOP'),
-               ('LEFTPADDING',  (0, 0), (-1, -1), 0),
-               ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-               ('TOPPADDING',   (0, 0), (-1, -1), 0),
-               ('BOTTOMPADDING',(0, 0), (-1, -1), 0)],
-    ))
- 
+    right_rows = [[sum_tbl]]
+    if totals['discount'] > 0:
+        saved_text = f'You saved {money(totals["discount"])}'
+        if totals['discount_label']:
+            saved_text += f' with {esc(totals["discount_label"])}'
+        saved = Table([[Paragraph(saved_text, ps('sv', 8, bold=True, color=GREEN, align=TA_CENTER, leading=11))]],
+                      colWidths=[82 * mm])
+        saved.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, -1), GREEN_BG), ('ROUNDEDCORNERS', [4, 4, 4, 4]),
+            ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
+            ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ]))
+        right_rows += [[Spacer(1, 3 * mm)], [saved]]
+    right_tbl = Table(right_rows, colWidths=[82 * mm])
+    right_tbl.setStyle(no_pad([('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+
+    story.append(Table([[left_tbl, right_tbl]], colWidths=[98 * mm, 82 * mm],
+                       style=no_pad([('VALIGN', (0, 0), (-1, -1), 'TOP')])))
+
+    # ── Thank-you line ────────────────────────────────────────────
+    story.append(Spacer(1, 10 * mm))
+    story.append(HRFlowable(width='100%', thickness=0.6, color=LINE))
+    story.append(Spacer(1, 2.5 * mm))
+    story.append(Paragraph(f'Thank you for choosing {_xml(branding.app_name())}.',
+                           ps('ty', 8, color=MUTED, align=TA_CENTER)))
+
     doc.build(story)
     return buffer.getvalue()
- 
- 
+
+
 # ─────────────────────────────────────────────────────────────────────────────
- 
+
+# Colours of the invoice e-mail (the same family as the PDF)
+_H_NAVY, _H_ACCENT, _H_INK, _H_MUTED = '#12284C', '#2563EB', '#1F2937', '#6B7280'
+_H_LINE, _H_SOFT, _H_GREEN, _H_GREEN_BG = '#E5E7EB', '#F4F7FB', '#15803D', '#ECFDF3'
+
+
 def _build_items_html(items: list) -> str:
-    """Build items table rows - avoids nested f-string format spec issues"""
+    """Rows of the line-items table (inline styles only: mail clients drop <style> blocks)."""
     rows = []
     for i, item in enumerate(items, 1):
-        bg = '#F8FAFC' if i % 2 == 0 else '#fff'
-        rate = '{:,.2f}'.format(item.get('rate', 0))
-        amount = '{:,.2f}'.format(item.get('amount', 0))
         desc_html = ''
         if item.get('description'):
-            desc_html += f'<br/><span style="font-size:11px;color:#64748b;">{item["description"]}</span>'
+            desc_html += f'<div style="font-size:11px;color:{_H_MUTED};margin-top:2px;">{_xml(str(item["description"]))}</div>'
         if item.get('sac'):
-            desc_html += f'<br/><span style="font-size:10px;color:#94a3b8;">SAC: {item["sac"]}</span>'
-        qty_html = str(item.get('qty', ''))
+            desc_html += f'<div style="font-size:10px;color:#9CA3AF;margin-top:2px;">SAC: {_xml(str(item["sac"]))}</div>'
+        qty_html = _xml(str(item.get('qty', '')))
         if item.get('unit'):
-            qty_html += f'<br/><span style="font-size:10px;color:#94a3b8;">{item["unit"]}</span>'
+            qty_html += f'<div style="font-size:10px;color:#9CA3AF;">{_xml(str(item["unit"]))}</div>'
+        cell = f'padding:12px 6px;border-bottom:1px solid {_H_LINE};font-size:12px;color:{_H_INK};vertical-align:top;'
         rows.append(f"""
-            <tr style="background:{bg};">
-              <td style="padding:8px 10px;border:1px solid #E2E8F0;color:#64748b;">{i}</td>
-              <td style="padding:8px 10px;border:1px solid #E2E8F0;"><b>{item.get('name','')}</b>{desc_html}</td>
-              <td style="padding:8px 10px;border:1px solid #E2E8F0;text-align:center;">{qty_html}</td>
-              <td style="padding:8px 10px;border:1px solid #E2E8F0;text-align:right;">{rate}</td>
-              <td style="padding:8px 10px;border:1px solid #E2E8F0;text-align:right;">{amount}</td>
+            <tr>
+              <td style="{cell}color:{_H_MUTED};text-align:center;">{i}</td>
+              <td style="{cell}"><b>{_xml(str(item.get('name', '')))}</b>{desc_html}</td>
+              <td style="{cell}text-align:center;">{qty_html}</td>
+              <td style="{cell}text-align:right;white-space:nowrap;">{_inr(item.get('rate', 0))}</td>
+              <td style="{cell}text-align:right;white-space:nowrap;font-weight:700;">{_inr(item.get('amount', 0))}</td>
             </tr>""")
     return ''.join(rows)
+
+
+def _totals_html(totals: dict) -> str:
+    """The totals block: actual amount, credit, discount (with the coupon name), taxable amount, GST, total paid."""
+    row = f'padding:7px 12px;border-bottom:1px solid {_H_LINE};font-size:12px;'
+
+    def line(label, amount, sub='', color=_H_INK, bold=False):
+        sub_html = f'<div style="font-size:10px;color:{_H_GREEN};margin-top:1px;">{_xml(sub)}</div>' if sub else ''
+        weight = 'font-weight:700;' if bold else ''
+        return (f'<tr><td style="{row}color:{color};">{_xml(label)}{sub_html}</td>'
+                f'<td style="{row}color:{color};text-align:right;white-space:nowrap;{weight}">{amount}</td></tr>')
+
+    rows = [line('Actual Amount' if totals['has_deductions'] else 'Sub Total', f'Rs. {_inr(totals["gross"])}')]
+    if totals['credit'] > 0:
+        rows.append(line('Less: Credit of previous plan', f'(-) Rs. {_inr(totals["credit"])}'))
+    if totals['discount'] > 0:
+        rows.append(line('Less: Discount', f'(-) Rs. {_inr(totals["discount"])}', totals['discount_label'], _H_GREEN))
+    if totals['has_deductions']:
+        rows.append(line('Taxable Amount', f'Rs. {_inr(totals["base"])}', bold=True))
+    for tax_label, tax_amount in totals['taxes']:
+        rows.append(line(tax_label, f'Rs. {_inr(tax_amount)}'))
+    body = ''.join(rows)
+    return f"""
+        <table style="width:100%;border-collapse:collapse;">{body}
+          <tr>
+            <td style="padding:12px;background:{_H_NAVY};color:#fff;font-size:14px;font-weight:700;
+                       border-radius:0 0 0 8px;">Total Paid</td>
+            <td style="padding:12px;background:{_H_NAVY};color:#fff;font-size:16px;font-weight:700;
+                       text-align:right;white-space:nowrap;border-radius:0 0 8px 0;">Rs. {_inr(totals["total"])}</td>
+          </tr>
+        </table>"""
+
+
+def _build_invoice_html(d: dict) -> str:
+    """The body of the invoice e-mail: header, payment confirmation, invoice details, Bill To, line items and totals."""
+    app_name_html     = _xml(branding.app_name())
+    seller_name_html  = _xml(branding.seller_name())
+    seller_lines_html = '<br/>'.join(_xml(line) for line in _seller_lines())
+    footer_html       = _invoice_footer_html()
+    totals            = _invoice_totals(d)
+
+    def esc(value):
+        return _xml(str(value)) if value not in (None, '') else ''
+
+    customer      = esc(d.get('customer_name', 'N/A'))
+    plan_name     = esc(d.get('plan_name') or 'Subscription')
+    payment_date  = esc(d.get('payment_date', 'N/A'))
+    due_date      = esc(d.get('due_date', d.get('payment_date', 'N/A')))
+    place         = esc(d.get('place_of_supply') or branding.seller_place_of_supply() or 'N/A')
+    invoice_no    = esc(d.get('invoice_number', 'N/A'))
+    bill_address  = '<br/>'.join(_xml(line) for line in str(d.get('bill_address', '') or '').split('\n'))
+    email_addr    = d.get('customer_email') or d.get('email')
+    gstin         = d.get('company_gstin')
+
+    contact_html = ''
+    if d.get('phone_number'):
+        contact_html += f'<div style="font-size:11px;color:{_H_MUTED};margin-top:3px;">Phone: {esc(d["phone_number"])}</div>'
+    if email_addr:
+        contact_html += f'<div style="font-size:11px;color:{_H_MUTED};margin-top:3px;">Email: {esc(email_addr)}</div>'
+    gstin_html = (f'<div style="font-size:11px;color:{_H_MUTED};margin-top:3px;">GSTIN: {_xml(str(gstin))}</div>'
+                  if gstin else '')
+
+    details = [('Plan', d.get('plan_name')), ('Staff', d.get('staff_count')), ('Valid till', d.get('valid_till')),
+               ('Payment ID', d.get('payment_id')), ('Order ID', d.get('order_id'))]
+    detail_rows = ''.join(
+        f'<tr><td style="padding:3px 0;font-size:11px;color:{_H_MUTED};width:78px;vertical-align:top;">{label}</td>'
+        f'<td style="padding:3px 0;font-size:11px;color:{_H_INK};font-weight:700;overflow-wrap:anywhere;word-break:break-word;">{esc(value)}</td></tr>'
+        for label, value in details if value not in (None, '', 'N/A'))
+
+    saved_html = ''
+    if totals['discount'] > 0:
+        with_label = f' with {_xml(totals["discount_label"])}' if totals['discount_label'] else ''
+        saved_html = (f'<div style="margin-top:12px;padding:10px 12px;background:{_H_GREEN_BG};border-radius:8px;'
+                      f'font-size:12px;font-weight:700;color:{_H_GREEN};text-align:center;">'
+                      f'You saved Rs. {_inr(totals["discount"])}{with_label}</div>')
+
+    label_style = f'font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:{_H_MUTED};'
+    value_style = f'font-size:13px;font-weight:700;color:{_H_INK};padding-top:3px;'
+    card_head   = f'font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:{_H_ACCENT};margin-bottom:8px;'
+    th          = (f'padding:10px 6px;background:{_H_NAVY};color:#fff;font-size:10px;font-weight:700;'
+                   f'letter-spacing:.3px;text-transform:uppercase;')
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Invoice – {app_name_html}</title>
+  <style>
+    @media only screen and (max-width:540px) {{ .card {{ width:100% !important; margin-right:0 !important; }} }}
+  </style>
+</head>
+<body style="margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;background:#EEF2F7;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#EEF2F7;">
+    Payment of Rs. {_inr(totals["total"])} received for your {plan_name} plan. Invoice {invoice_no} is attached.
+  </div>
+  <div style="padding:24px 12px;">
+    <div style="max-width:680px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;
+                box-shadow:0 8px 28px rgba(18,40,76,0.12);">
+
+      <!-- Header -->
+      <div style="background:{_H_NAVY};padding:24px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <tr>
+            <td style="font-size:19px;font-weight:700;color:#fff;vertical-align:top;">{seller_name_html}</td>
+            <td style="text-align:right;vertical-align:top;">
+              <div style="font-size:20px;font-weight:800;color:#fff;letter-spacing:1.5px;">TAX INVOICE</div>
+              <div style="font-size:11px;color:#A8B8D4;margin-top:4px;"># {invoice_no}</div>
+            </td>
+          </tr>
+          <tr>
+            <td colspan="2" style="font-size:10px;color:#A8B8D4;padding-top:8px;line-height:1.6;">{seller_lines_html}</td>
+          </tr>
+        </table>
+      </div>
+      <div style="height:4px;background:{_H_ACCENT};"></div>
+
+      <!-- Payment confirmation -->
+      <div style="padding:24px 24px 4px;">
+        <div style="display:inline-block;padding:4px 12px;background:{_H_GREEN_BG};color:{_H_GREEN};
+                    border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.6px;">PAYMENT RECEIVED</div>
+        <div style="font-size:20px;font-weight:700;color:{_H_INK};margin-top:12px;">Thank you, {customer}!</div>
+        <div style="font-size:13px;color:{_H_MUTED};margin-top:6px;line-height:1.6;">
+          We have received your payment of <b style="color:{_H_INK};">Rs. {_inr(totals["total"])}</b>
+          for the <b style="color:{_H_INK};">{plan_name}</b> plan. Your invoice is shown below and attached as a PDF.
+        </div>
+      </div>
+
+      <!-- Invoice details -->
+      <div style="margin:18px 24px 0;padding:14px 18px;background:{_H_SOFT};border-radius:10px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <tr>
+            <td style="width:50%;vertical-align:top;padding:4px 8px 10px 0;"><div style="{label_style}">Invoice No.</div><div style="{value_style}">{invoice_no}</div></td>
+            <td style="width:50%;vertical-align:top;padding:4px 0 10px 8px;"><div style="{label_style}">Invoice Date</div><div style="{value_style}">{payment_date}</div></td>
+          </tr>
+          <tr>
+            <td style="width:50%;vertical-align:top;padding:4px 8px 0 0;"><div style="{label_style}">Due Date</div><div style="{value_style}">{due_date}</div></td>
+            <td style="width:50%;vertical-align:top;padding:4px 0 0 8px;"><div style="{label_style}">Place of Supply</div><div style="{value_style}">{place}</div></td>
+          </tr>
+        </table>
+      </div>
+
+      <!-- Bill To / Subscription & payment -->
+      <div style="padding:16px 24px 0;font-size:0;">
+        <div class="card" style="display:inline-block;vertical-align:top;box-sizing:border-box;width:49%;min-width:240px;
+                    margin:0 1% 8px 0;padding:16px 18px;border:1px solid {_H_LINE};border-radius:10px;">
+          <div style="{card_head}">Bill To</div>
+          <div style="font-size:14px;font-weight:700;color:{_H_INK};">{customer}</div>
+          {contact_html}
+          <div style="font-size:11px;color:{_H_MUTED};margin-top:3px;line-height:1.6;">{bill_address}</div>
+          {gstin_html}
+        </div><div class="card" style="display:inline-block;vertical-align:top;box-sizing:border-box;width:49%;min-width:240px;
+                    margin:0 0 8px 0;padding:16px 18px;border:1px solid {_H_LINE};border-radius:10px;">
+          <div style="{card_head}">Subscription &amp; Payment</div>
+          <table style="width:100%;border-collapse:collapse;">{detail_rows}</table>
+        </div>
+      </div>
+
+      <!-- Items -->
+      <div style="padding:14px 24px 0;">
+        <table style="width:100%;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th style="{th}text-align:center;border-radius:8px 0 0 0;width:28px;">#</th>
+              <th style="{th}text-align:left;">Item &amp; Description</th>
+              <th style="{th}text-align:center;">Qty</th>
+              <th style="{th}text-align:right;">Rate</th>
+              <th style="{th}text-align:right;border-radius:0 8px 0 0;">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {_build_items_html(d.get('items', []))}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Totals -->
+      <div style="padding:18px 24px 26px;">
+        <div style="max-width:340px;margin-left:auto;">
+          {_totals_html(totals)}
+          {saved_html}
+        </div>
+        <div style="font-size:11px;color:{_H_MUTED};margin-top:16px;line-height:1.6;">
+          Amount in words: <i>{_xml(_num_to_words(float(totals["total"])))}</i><br/>
+          This is a system generated invoice and does not need a signature.
+        </div>
+      </div>
+
+      <!-- Footer -->
+      <div style="background:{_H_SOFT};border-top:1px solid {_H_LINE};padding:16px 24px;text-align:center;">
+        <p style="margin:0 0 4px;font-size:12px;color:{_H_INK};font-weight:700;">Thank you for choosing {app_name_html}.</p>
+        <p style="margin:0;font-size:12px;color:{_H_MUTED};">
+          {footer_html}
+        </p>
+      </div>
+
+    </div>
+  </div>
+</body>
+</html>"""
 
 
 def _send_email_async(to_email: str, invoice_data: dict):
     try:
         email_user = os.getenv('EMAIL_USER')
         ses_region = os.getenv('AWS_SES_REGION', 'ap-south-1')
- 
+
         if not email_user:
             logger.error("EMAIL_USER not configured")
             return
- 
+
         pdf_bytes = _generate_invoice_pdf(invoice_data)
- 
+
         msg = MIMEMultipart('mixed')
         msg['Subject'] = (
             f"Payment Successful - "
@@ -636,149 +945,14 @@ def _send_email_async(to_email: str, invoice_data: dict):
         )
         msg['From'] = email_user
         msg['To']   = to_email
- 
-        base_amount  = invoice_data.get('base_amount', 0)
-        total_amount = invoice_data.get('total_amount', 0)
 
-        app_name_html     = _xml(branding.app_name())
-        seller_name_html  = _xml(branding.seller_name())
-        seller_lines_html = '<br/>'.join(_xml(line) for line in _seller_lines())
-        footer_html       = _invoice_footer_html()
+        msg.attach(MIMEText(_build_invoice_html(invoice_data), 'html'))
 
-        html_body = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Invoice – {app_name_html}</title>
-</head>
-<body style="margin:0;padding:0;font-family:Arial,sans-serif;background:#e5e7eb;">
-  <div style="padding:24px;">
-    <div style="max-width:680px;margin:0 auto;background:#fff;border-radius:10px;
-                box-shadow:0 6px 20px rgba(0,0,0,0.09);overflow:hidden;">
- 
-      <!-- Header -->
-      <div style="background:#1E293B;padding:24px 32px;">
-        <table style="width:100%;border-collapse:collapse;">
-          <tr>
-            <td style="font-size:18px;font-weight:700;color:#fff;">
-              {seller_name_html}</td>
-            <td style="text-align:right;font-size:20px;font-weight:800;
-                       color:#fff;letter-spacing:1px;">TAX INVOICE</td>
-          </tr>
-          <tr>
-            <td style="font-size:10px;color:#94a3b8;padding-top:2px;line-height:1.5;">
-              {seller_lines_html}</td>
-            <td style="text-align:right;font-size:11px;color:#94a3b8;padding-top:2px;">
-              # {invoice_data.get('invoice_number','N/A')}</td>
-          </tr>
-        </table>
-      </div>
-      <div style="height:3px;background:#2563EB;"></div>
- 
-      <!-- Meta -->
-      <div style="padding:16px 32px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;">
-        <table style="width:100%;font-size:12px;border-collapse:collapse;">
-          <tr>
-            <td style="color:#64748b;padding:2px 0;">Invoice No.</td>
-            <td style="font-weight:700;color:#1E293B;padding:2px 8px;">
-              {invoice_data.get('invoice_number','N/A')}</td>
-            <td style="color:#64748b;padding:2px 0;">Place of Supply</td>
-            <td style="font-weight:700;color:#1E293B;padding:2px 8px;">
-              {invoice_data.get('place_of_supply') or branding.seller_place_of_supply() or 'N/A'}</td>
-          </tr>
-          <tr>
-            <td style="color:#64748b;padding:2px 0;">Invoice Date</td>
-            <td style="font-weight:700;color:#1E293B;padding:2px 8px;">
-              {invoice_data.get('payment_date','N/A')}</td>
-            <td style="color:#64748b;padding:2px 0;">Due Date</td>
-            <td style="font-weight:700;color:#1E293B;padding:2px 8px;">
-              {invoice_data.get('due_date', invoice_data.get('payment_date','N/A'))}</td>
-          </tr>
-        </table>
-      </div>
- 
-      <!-- Bill To / Ship To -->
-      <table style="width:100%;border-collapse:collapse;border-bottom:1px solid #E2E8F0;">
-        <tr>
-          <td style="width:50%;padding:16px 24px;background:#F8FAFC;
-                     border-right:1px solid #E2E8F0;vertical-align:top;">
-            <div style="font-size:10px;font-weight:700;color:#1E293B;
-                        text-transform:uppercase;margin-bottom:6px;">Bill To</div>
-            <div style="font-size:13px;font-weight:700;color:#1E293B;">
-              {invoice_data.get('customer_name','N/A')}</div>
-            {f'<div style="font-size:11px;color:#64748b;margin-top:3px;">Phone: {invoice_data.get("phone_number","N/A")}</div>' if invoice_data.get('phone_number') else ''}
-            {f'<div style="font-size:11px;color:#64748b;margin-top:3px;">Email: {invoice_data.get("customer_email", invoice_data.get("email", "N/A"))}</div>' if invoice_data.get('customer_email') or invoice_data.get('email') else ''}
-            <div style="font-size:11px;color:#64748b;margin-top:3px;line-height:1.6;">
-              {invoice_data.get('bill_address','').replace(chr(10),'<br/>')}</div>
-          </td>
-          <td style="width:50%;padding:16px 24px;background:#F8FAFC;vertical-align:top;">
-            <div style="font-size:10px;font-weight:700;color:#1E293B;
-                        text-transform:uppercase;margin-bottom:6px;">Ship To</div>
-            <div style="font-size:11px;color:#64748b;line-height:1.6;">
-              {invoice_data.get('ship_address', invoice_data.get('bill_address','')).replace(chr(10),'<br/>')}</div>
-          </td>
-        </tr>
-      </table>
- 
-      <!-- Items -->
-      <div style="padding:20px 24px 0;">
-        <table style="width:100%;border-collapse:collapse;font-size:12px;">
-          <thead>
-            <tr style="background:#F1F5F9;">
-              <th style="padding:8px 10px;text-align:left;border:1px solid #E2E8F0;">#</th>
-              <th style="padding:8px 10px;text-align:left;border:1px solid #E2E8F0;">
-                Item &amp; Description</th>
-              <th style="padding:8px 10px;text-align:center;border:1px solid #E2E8F0;">Qty</th>
-              <th style="padding:8px 10px;text-align:right;border:1px solid #E2E8F0;">Rate</th>
-              <th style="padding:8px 10px;text-align:right;border:1px solid #E2E8F0;">Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {_build_items_html(invoice_data.get('items', []))}
-          </tbody>
-        </table>
-      </div>
- 
-      <!-- Totals -->
-      <div style="padding:0 24px 20px;">
-        <table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:0;">
-          <tr><td style="padding:6px 10px;border:1px solid #E2E8F0;color:#64748b;">
-            Sub Total</td>
-            <td style="padding:6px 10px;border:1px solid #E2E8F0;text-align:right;">
-              Rs. {base_amount:,.2f}</td></tr>
-          {f'<tr><td style="padding:6px 10px;border:1px solid #E2E8F0;color:#64748b;">Discount</td><td style="padding:6px 10px;border:1px solid #E2E8F0;text-align:right;">(-) Rs. {invoice_data.get("discount",0):,.2f}</td></tr>' if invoice_data.get('discount') else ''}
-          {f'<tr><td style="padding:6px 10px;border:1px solid #E2E8F0;color:#64748b;">IGST ({invoice_data.get("igst_pct","")}%)</td><td style="padding:6px 10px;border:1px solid #E2E8F0;text-align:right;">Rs. {invoice_data.get("igst",0):,.2f}</td></tr>' if invoice_data.get('igst') else ''}
-          {f'<tr><td style="padding:6px 10px;border:1px solid #E2E8F0;color:#64748b;">CGST (9%)</td><td style="padding:6px 10px;border:1px solid #E2E8F0;text-align:right;">Rs. {invoice_data.get("cgst",0):,.2f}</td></tr>' if invoice_data.get('cgst') else ''}
-          {f'<tr><td style="padding:6px 10px;border:1px solid #E2E8F0;color:#64748b;">SGST (9%)</td><td style="padding:6px 10px;border:1px solid #E2E8F0;text-align:right;">Rs. {invoice_data.get("sgst",0):,.2f}</td></tr>' if invoice_data.get('sgst') else ''}
-          <tr style="font-weight:700;font-size:13px;">
-            <td style="padding:10px;border:1px solid #E2E8F0;">Total</td>
-            <td style="padding:10px;border:1px solid #E2E8F0;text-align:right;">
-              Rs. {total_amount:,.2f}</td>
-          </tr>
-        </table>
-      </div>
- 
-      <!-- Footer -->
-      <div style="background:#F8FAFC;border-top:1px solid #E2E8F0;padding:14px 32px;
-                  text-align:center;">
-        <p style="margin:0;font-size:12px;color:#64748b;">
-          {footer_html}
-        </p>
-      </div>
- 
-    </div>
-  </div>
-</body>
-</html>"""
- 
-        msg.attach(MIMEText(html_body, 'html'))
- 
         pdf_part = MIMEApplication(pdf_bytes, _subtype='pdf')
         pdf_part.add_header('Content-Disposition', 'attachment',
                             filename=branding.invoice_pdf_filename())
         msg.attach(pdf_part)
- 
+
         ses = boto3.client('ses', region_name=ses_region)
         ses.send_raw_email(
             Source=email_user,
@@ -786,11 +960,11 @@ def _send_email_async(to_email: str, invoice_data: dict):
             RawMessage={'Data': msg.as_string()},
         )
         logger.info(f"Invoice email sent to {to_email}")
- 
+
     except Exception as e:
         logger.error(f"Failed to send email to {to_email}: {str(e)}")
- 
- 
+
+
 def send_invoice_email(to_email: str, invoice_data: dict):
     """Fire-and-forget: send invoice email in a background thread."""
     thread = threading.Thread(target=_send_email_async, args=(to_email, invoice_data))
@@ -1012,10 +1186,14 @@ async def download_invoice(request: Request, user_id: str, org_id: Optional[str]
                 gi.razorpay_payment_id         AS payment_id,
                 gi.razorpay_order_id           AS order_id,
                 gi.payment_date,
-                gi.valid_till
+                gi.valid_till,
+                gi.coupon_code,
+                gor.discount_amount, gor.credit_amount, gor.pricing,
+                gor.referral_reward_id
             FROM gen_invoices gi
             JOIN users    u ON u.user_id  = gi.user_id
             JOIN org_info o ON o.org_id   = gi.org_id
+            LEFT JOIN gen_orders gor ON gor.razorpay_order_id = gi.razorpay_order_id
             WHERE gi.user_id = %s
               AND (%s IS NULL OR gi.org_id = %s)
               AND (%s IS NULL OR gi.invoice_number = %s)
@@ -1052,6 +1230,7 @@ async def download_invoice(request: Request, user_id: str, org_id: Optional[str]
             row.get('state'), row.get('pincode')
         )
 
+        price = invoice_price_fields(base, row, row.get('staff_count'))     # actual amount, credit, discount, coupon
         invoice_data = {
             'company_name':    row['org_name'],
             'company_address': company_address,
@@ -1062,6 +1241,9 @@ async def download_invoice(request: Request, user_id: str, org_id: Optional[str]
             'ship_address':    full_address,
             'invoice_number':  row['invoice_number'],
             'plan_name':       row['plan_name'],
+            'staff_count':     row.get('staff_count'),
+            'payment_id':      row.get('payment_id'),
+            'order_id':        row.get('order_id'),
             'payment_date':    (row['payment_date'].strftime('%d/%m/%Y')
                                 if row['payment_date'] else 'N/A'),
             'due_date':        (row['payment_date'].strftime('%d/%m/%Y')
@@ -1071,11 +1253,12 @@ async def download_invoice(request: Request, user_id: str, org_id: Optional[str]
             'items': [{
                 'name':        branding.invoice_item_name(row['plan_name']),
                 'description': '',
-                'qty':         row['staff_count'],
+                'qty':         row.get('staff_count') or 1,
                 'unit':        'Staff',
-                'rate':        round(base / max(row['staff_count'], 1), 2),
-                'amount':      base,
+                'rate':        price['item_rate'],
+                'amount':      price['gross_amount'],
             }],
+            **{key: price[key] for key in PRICE_KEYS},
             'base_amount':  base,
             'cgst':         cgst,
             'sgst':         sgst,
@@ -1205,11 +1388,13 @@ async def bulk_download_invoices(from_date: str, to_date: str, request: Request 
                 gi.base_amount, gi.cgst, gi.sgst, gi.igst, gi.total_amount,
                 gi.razorpay_payment_id AS payment_id, gi.razorpay_order_id AS order_id,
                 gi.payment_date, gi.valid_till, gi.coupon_code,
+                gor.discount_amount, gor.credit_amount, gor.pricing, gor.referral_reward_id,
                 u.name AS customer_name, u.email AS customer_email, u.mobile_number AS customer_mobile,
                 o.org_name, o.org_gst, o.org_address, o.state, o.district, o.pincode
             FROM gen_invoices gi
             JOIN users    u ON u.user_id = gi.user_id
             JOIN org_info o ON o.org_id  = gi.org_id
+            LEFT JOIN gen_orders gor ON gor.razorpay_order_id = gi.razorpay_order_id
             WHERE gi.payment_date::date BETWEEN %s AND %s
             ORDER BY gi.payment_date ASC
         """, (from_date, to_date))
@@ -1232,6 +1417,7 @@ async def bulk_download_invoices(from_date: str, to_date: str, request: Request 
                     row.get("state"), row.get("pincode")
                 )
 
+                price = invoice_price_fields(base, row, staff_count)
                 invoice_data = {
                     "company_name":    row["org_name"],
                     "company_address": row["org_address"] or "Bengaluru, Karnataka, India",
@@ -1242,6 +1428,9 @@ async def bulk_download_invoices(from_date: str, to_date: str, request: Request 
                     "ship_address":    full_address,
                     "invoice_number":  row["invoice_number"],
                     "plan_name":       row["plan_name"],
+                    "staff_count":     staff_count,
+                    "payment_id":      row.get("payment_id"),
+                    "order_id":        row.get("order_id"),
                     "payment_date":    row["payment_date"].strftime("%d/%m/%Y") if row["payment_date"] else "N/A",
                     "due_date":        row["payment_date"].strftime("%d/%m/%Y") if row["payment_date"] else "N/A",
                     "valid_till":      row["valid_till"].strftime("%d %b %Y") if row["valid_till"] else "N/A",
@@ -1250,9 +1439,10 @@ async def bulk_download_invoices(from_date: str, to_date: str, request: Request 
                         "description": "",
                         "qty":         staff_count,
                         "unit":        "Staff",
-                        "rate":        round(base / max(staff_count, 1), 2),
-                        "amount":      base,
+                        "rate":        price["item_rate"],
+                        "amount":      price["gross_amount"],
                     }],
+                    **{key: price[key] for key in PRICE_KEYS},
                     "base_amount":  base,
                     "cgst":         cgst,
                     "sgst":         sgst,

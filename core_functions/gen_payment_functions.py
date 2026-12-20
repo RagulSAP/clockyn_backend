@@ -5,7 +5,7 @@ from core_functions.gen_orders_functions import load_current_subscription
 from core_functions import referral_functions as referral_fn
 from psycopg2.extras import RealDictCursor
 from utils.razorpay import get_razorpay_client
-from utils.email import send_invoice_email, format_full_address
+from utils.email import send_invoice_email, format_full_address, invoice_price_fields, PRICE_KEYS
 from utils import branding
 from utils.timezone import get_utc_now, ist_today
 import uuid
@@ -30,7 +30,7 @@ def _lock_order(cursor, razorpay_order_id: str, user_id: str = None):
     sql = """
         SELECT id, user_id, org_id, plan_id, razorpay_order_id, amount, currency, status, staff_limit,
                coupon_code, purchase_mode, term_months, base_amount, gst_amount, payment_flag, activated_at,
-               discount_amount, referral_reward_id
+               discount_amount, credit_amount, pricing, referral_reward_id
         FROM gen_orders
         WHERE razorpay_order_id = %s
     """
@@ -356,6 +356,7 @@ def _invoice_email_data(cust, order, plan_name, number, amounts, payment_date, e
         org_name, cust.get("org_address"), cust.get("district"), cust.get("state"), cust.get("pincode"),
     )
     base = amounts["base_amount"]
+    price = invoice_price_fields(base, order, charged_staff)     # actual amount, credit, discount and the coupon name
     data = {
         'customer_name':   customer_name,
         'order_name':      f"{plan_name} - {org_name}",
@@ -377,9 +378,10 @@ def _invoice_email_data(cust, order, plan_name, number, amounts, payment_date, e
             'sac':         branding.seller_sac(),
             'qty':         charged_staff,
             'unit':        'Staff',
-            'rate':        float(pricing.money(base / max(charged_staff, 1))),
-            'amount':      float(base),
+            'rate':        price['item_rate'],
+            'amount':      price['gross_amount'],
         }],
+        **{key: price[key] for key in PRICE_KEYS},
         'base_amount':  float(base),
         'cgst':         float(amounts["cgst"]),
         'sgst':         float(amounts["sgst"]),

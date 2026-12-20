@@ -704,6 +704,17 @@ class TestInvoice:
         assert email == "billing@example.com" and data["invoice_number"] == "INV-2026-0001" and data["place_of_supply"] == "Tamil Nadu (33)"
         assert data["items"][0]["qty"] == 15 and data["items"][0]["amount"] == 7200.0
 
+    def test_email_data_carries_the_discount_and_the_coupon_of_the_order(self, env):
+        env.db.add_order(amount=D("7646.00"), base=D("6480.00"), gst=D("1166.00"), coupon_code="SAVE10",
+                         discount_amount=D("720.00"), credit_amount=D("0.00"),
+                         pricing={"staff_charge": 7200.0, "discount_percent": 10.0})
+        verify(env)
+        _, data = env.sent[0]
+        assert (data["gross_amount"], data["discount"], data["credit"], data["base_amount"]) == (7200.0, 720.0, 0.0, 6480.0)
+        assert data["coupon_code"] == "SAVE10" and data["discount_label"] == "Coupon SAVE10 (10% off)"
+        assert data["items"][0]["amount"] == 7200.0 and data["items"][0]["rate"] == 480.0
+        assert data["total_amount"] == 7646.0
+
     def test_invoice_failure_does_not_undo_the_activation(self, env):
         env.db.fail_invoice_insert = True
         env.db.add_order()

@@ -250,7 +250,7 @@ def test_invoice_pdf_defaults_leave_unset_seller_lines_out(monkeypatch):
     text, _ = _render_pdf_text(monkeypatch, dict(INVOICE))
     assert "Clockyn" in text
     assert "CIN:" not in text and "GSTIN:" not in text
-    assert ": N/A" in text                                      # place of supply placeholder when unset
+    assert "PLACE OF SUPPLY" in text and "N/A" in text          # place of supply placeholder when unset
 
 
 def test_invoice_pdf_has_no_signature_box_but_the_system_generated_note(monkeypatch):
