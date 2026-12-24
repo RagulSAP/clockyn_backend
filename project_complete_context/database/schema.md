@@ -1581,7 +1581,14 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 
 #### `meta_attribution_log`
 
-**Removed 2026-12-24.** The first Meta ad tracking (this table, `POST /attribution/meta` writing it and the four `users` attribution columns) was removed from the code and the schema. `POST /attribution/meta` remains only as a stub so the app builds already in the stores get no 404. An existing database still has the table until the optional, commented-out `DROP` block at the end of `clockyn_ddl_latest.sql` is run. Ad tracking for Meta and Google will be added again as one new feature.
+**Removed 2026-12-24.** The first Meta ad tracking (this table, the old `POST /attribution/meta` writing it and the four `users` attribution columns) was removed. `POST /attribution/meta` remains only as a stub so the app builds already in the stores get no 404. An existing database still has this table until the optional, commented-out `DROP` block at the end of `clockyn_ddl_latest.sql` is run.
+
+#### `install_attribution`
+
+**Purpose.** Where each company came from (Meta ad, Google ad, other or organic), one row per company owner; the first report wins (`user_id` unique). Written by `POST /attribution/install` (migration 044), read by `GET /attribution/reports/ad-attribution` and `/reports/daily` (Console > Growth). Counts registrations, not raw installs.  
+**Columns.** `id` (identity), `user_id varchar(36)` (owner, role 1), `platform` (meta | google | other | organic, CHECK), `campaign_id`, `adset_id` (Meta ad set / Google ad group), `ad_id`, `click_id` (gclid / gbraid / wbraid / fbclid; cleared when the user is anonymised), `source`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, `referrer varchar(1000)` (raw Play install referrer; cleared on anonymise), `created_at timestamptz`.  
+**Keys / indexes.** PK `id`; `install_attribution_user_key UNIQUE (user_id)`; `idx_install_attribution_platform` (platform, campaign_id); `idx_install_attribution_created` (created_at DESC).  
+**Notes.** The API also fills `users.install_source` (`meta_ad`, `google_ad`, `other_ad`, `organic`) when it is still empty. Android only: an iPhone gives the app no install referrer.
 
 ### Objects used by code but absent from the root DDL file
 

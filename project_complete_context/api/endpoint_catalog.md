@@ -75,7 +75,7 @@ Guard counts over the 293 live (mounted, not shadowed) decorators: SELF=185, NON
 | 30 | version | router/version.py | `/version` |
 | 31 | ws_badge | router/ws_badge.py | `(none)` |
 | 32 | support | router/support.py | `(none)` |
-| 33 | attribution | router/attribution.py | `/attribution` (one stub route since 2026-12-24) |
+| 33 | attribution | router/attribution.py | `/attribution`: since 2026-12-24 `POST /install` (where a company came from, app), `GET /reports/ad-attribution` and `GET /reports/daily` (operator), and the `POST /meta` stub for old app builds |
 
 ### 2.1 Duplicate routes (shadowed handlers)
 

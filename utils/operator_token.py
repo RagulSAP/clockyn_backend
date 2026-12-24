@@ -12,7 +12,7 @@ read it) but it can never be confused with it, in either direction:
 Environment (read on every call):
   AUTH_TOKEN_SECRET          the same secret as the app tokens (>= 32 characters); unset/short: no operator token is issued
                              and none is accepted.
-  OPERATOR_TOKEN_TTL_HOURS   lifetime in hours, default 12, allowed 1..72 (anything else falls back to the default).
+  OPERATOR_TOKEN_TTL_HOURS   lifetime in hours, default 12, allowed 1..720 (30 days; anything else falls back to the default).
 
 Pure functions: no database and no framework import here. The guard that uses them is core_functions/operator_auth.py.
 """
@@ -34,7 +34,7 @@ TOKEN_TYPE = "operator"
 KEY_LABEL = b"clockyn-operator-session-v1"
 DEFAULT_TTL_HOURS = 12
 MIN_TTL_HOURS = 1
-MAX_TTL_HOURS = 72
+MAX_TTL_HOURS = 720
 
 
 def signing_key(secret: Optional[str] = None) -> str:

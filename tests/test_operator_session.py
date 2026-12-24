@@ -82,7 +82,7 @@ def test_round_trip_and_claims():
 
 def test_ttl_hours_default_range_and_invalid(monkeypatch):
     assert ot.ttl_hours() == 12
-    for raw, expected in (("1", 1), ("72", 72), ("24", 24), ("0", 12), ("73", 12), ("-3", 12), ("abc", 12), ("", 12), (" 5 ", 5)):
+    for raw, expected in (("1", 1), ("72", 72), ("24", 24), ("168", 168), ("720", 720), ("0", 12), ("721", 12), ("-3", 12), ("abc", 12), ("", 12), (" 5 ", 5)):
         monkeypatch.setenv("OPERATOR_TOKEN_TTL_HOURS", raw)
         assert ot.ttl_hours() == expected, raw
     monkeypatch.setenv("OPERATOR_TOKEN_TTL_HOURS", "2")

@@ -183,6 +183,9 @@ def anonymise_user_row(cursor, user_id: str, now: datetime) -> None:
            auth_epoch = COALESCE(auth_epoch, 0) + 1, updated_at = %s WHERE user_id = %s""",
         (ANON_NAME, anonymous_mobile(user_id), anonymous_email(user_id), now, user_id),
     )
+    # the ad click id and the raw install-referrer string identify one person to the ad platform: drop them; the campaign / ad ids stay
+    # (they are not personal) so the report still counts the company
+    cursor.execute("UPDATE install_attribution SET click_id = NULL, referrer = NULL WHERE user_id = %s", (user_id,))
 
 
 def anonymise_staff_rows(cursor, user_id: str, now: datetime) -> List[str]:
