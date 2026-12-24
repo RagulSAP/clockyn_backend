@@ -64,6 +64,7 @@ clockyn-backend/
 │   ├── gen_dashboard.py    # /dashboard/*
 │   ├── profile_photo.py    # /profile/*
 │   ├── support.py          # /support/videos, /support/faqs (Video Hub and FAQ of the app's Support tab)
+│   ├── app_versions.py     # /app-versions: release history for the update prompt (list; add / edit a version, Console > App versions, operator)
 │   ├── attribution.py      # /attribution/install (where a company came from: Meta / Google ad or organic), /attribution/reports/ad-attribution and /reports/daily (operator, Console > Growth), /attribution/meta (stub for old app builds)
 │   ├── version.py          # /version
 │   └── ws_badge.py         # /ws/badge WebSocket

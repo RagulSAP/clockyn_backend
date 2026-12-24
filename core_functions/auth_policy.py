@@ -111,6 +111,11 @@ OPERATOR_RULES: Tuple[Tuple[object, str], ...] = (
     (("GET",), "/invoice/bulk-download"),
     (("GET",), "/invoice/bulk-download-link"),     # mints the signed link of the bulk download (WP12 K2)
     (("POST",), "/admin/lifecycle/purge-deleted"),    # retention purge of soft-deleted staff (WP6, D-14)
+    # Console pages that live outside /gen-dashboard: the release history (Console > App versions) and the ad reports (Console > Growth).
+    # They use the operator guard in their handlers, so the app-token guard must let the request through to it (an unlisted path is
+    # classed "authenticated" and answers 401 to the Console, which then signs the operator out).
+    ("*", "/app-versions/*"),
+    (("GET",), "/attribution/reports/*"),
 )
 
 

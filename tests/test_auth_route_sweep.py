@@ -68,6 +68,31 @@ def _ws_routes(application):
     return [route.path for route in _walk(application.routes) if isinstance(route, APIWebSocketRoute)]
 
 
+def test_every_route_with_an_operator_guard_is_classed_operator(real_app):
+    """A route that depends on require_operator / require_operator_super but is missing from OPERATOR_RULES is classed "authenticated":
+    with REQUIRE_AUTH=1 the app-token guard then answers 401 to the Console and signs the operator out (Console > App versions did this)."""
+    from core_functions.operator_auth import require_operator, require_operator_super
+    guards = {require_operator, require_operator_super}
+
+    def guarded(route):
+        stack = list(route.dependant.dependencies)
+        while stack:
+            dep = stack.pop()
+            if dep.call in guards:
+                return True
+            stack.extend(dep.dependencies)
+        return False
+
+    wrong = []
+    for route in _walk(real_app.routes):
+        if isinstance(route, APIRoute) and guarded(route):
+            for method in sorted(route.methods - SKIPPED_METHODS):
+                if P.classify(method, route.path) != P.OPERATOR:
+                    wrong.append((method, route.path))
+    assert not wrong, f"operator-guarded routes that OPERATOR_RULES does not list: {wrong}"
+    assert guarded(next(r for r in _walk(real_app.routes) if isinstance(r, APIRoute) and r.path == "/app-versions")), "the walker cannot see the guard"
+
+
 @pytest.fixture
 def enforced(monkeypatch, real_app):
     monkeypatch.setenv("AUTH_TOKEN_SECRET", KEY)
