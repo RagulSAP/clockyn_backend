@@ -1,5 +1,7 @@
 # Employee profile, profile photo, version check, attribution & platform utilities — backend context
 
+> **Update 2026-12-24: the Meta attribution described in this file was removed.** `GET /attribution/reports/meta-attribution`, the `meta_attribution_log` table, the `users.meta_*` / `attribution_platform` columns and `services/meta_events.py` no longer exist in the code or the schema. `POST /attribution/meta` is a stub (reads and writes nothing) that keeps the old app builds from getting a 404. `users.install_source` stays (broadcast filter, analytics). Section 4.6, the attribution rows of sections 1 to 3 and the findings D-5 / D-6 below describe the removed code and are kept only as history.
+
 Companion file: `identity_auth_onboarding.md` (auth, OTP, device tokens, registration, DB pool, permission checker).
 Conventions: `<LP>_` = legacy product prefix on a table name (`<LP>_subscription`). No secret values are recorded. Line numbers refer to the snapshot in `C:\POC\pa_backend\Clockyn`.
 

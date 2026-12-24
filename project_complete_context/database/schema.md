@@ -16,7 +16,7 @@ Database engine: PostgreSQL (RDS). The app connects with `search_path` set from 
 | Real foreign keys | 4 (all four `incentive_*_details.incentive_id -> incentive_templates.incentive_id`) |
 | Tables without a PRIMARY KEY constraint | 8: active_mail, admin_subject_request, admin_support, advance_details, email_log, gen_admin_login, gen_invoices, org_holidays |
 | Tables with no secondary index (only PK or nothing) | 15: active_mail, admin_subject_request, admin_support, advance_details, announcement_recipients, assigned_incentives, assigned_wages, chat_activity, email_log, gen_admin_login, gen_invoices, gen_razorpay_key, payslip_add_deduction, payslip_add_earnings, LP_settings |
-| `timestamp` (no time zone) columns | 98 columns in 52 tables; `timestamptz` columns: 7 in 4 tables (attendance, chat, meta_attribution_log, users.device_token_expires_at) |
+| `timestamp` (no time zone) columns | 98 columns in 52 tables; `timestamptz` columns: 6 in 3 tables (attendance, chat, users.device_token_expires_at) |
 | Tenant tables carrying `org_id` | 36; of these `org_id` is nullable in 21 |
 | `numeric` money/quantity columns | 30 (DB side is exact; Python side uses `float`) |
 | Identifiers | `id` surrogate int identity everywhere + business ids as `varchar(36)` uuid strings (`user_id`, `org_id`, ...) or small ints (`branch_id`, `shift_id`, `plan_id`, `coupon_id`, `setting_id`, `role_id`) |
@@ -55,7 +55,6 @@ erDiagram
   users ||--o{ LP_manager_permissions : "user_id - logical"
   LP_settings ||--o{ LP_manager_permissions : "setting_id - logical"
   users ||--o{ account_deletion_requests : "user_id - logical"
-  users ||--o{ meta_attribution_log : "user_id - logical"
   org_info ||--o{ activity_tracking : "org_id - logical"
 ```
 
@@ -439,11 +438,7 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 | device_token | varchar(36) | yes |  |  |
 | is_field_staff | int4 | yes | `0` |  |
 | push_token | text | yes |  |  |
-| meta_campaign_id | varchar(255) | yes |  |  |
-| meta_adset_id | varchar(255) | yes |  |  |
-| meta_ad_id | varchar(255) | yes |  |  |
-| install_source | varchar(255) | yes |  |  |
-| attribution_platform | varchar(50) | yes |  |  |
+| install_source | varchar(255) | yes |  | where the company came from; read by the broadcast "Install source" filter and the analytics install-source breakdown; NULL = organic. (The `meta_campaign_id`, `meta_adset_id`, `meta_ad_id` and `attribution_platform` columns were removed from the schema on 2026-12-24; an existing database drops them with the optional block at the end of `clockyn_ddl_latest.sql`.) |
 | device_token_expires_at | timestamptz | yes |  |  |
 
 **Keys / constraints.** `users_pkey PRIMARY KEY (id)`  
@@ -1586,24 +1581,7 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 
 #### `meta_attribution_log`
 
-**Purpose.** Append-only log of marketing attribution calls (campaign/adset/ad id per user).  
-**Domains.** employee_profile_version_attribution  
-**Code refs.** 1: attribution.py (1)
-
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| id | int4 | NO |  | PK; serial |
-| user_id | varchar(255) | NO |  |  |
-| campaign_id | varchar(255) | yes |  |  |
-| adset_id | varchar(255) | yes |  |  |
-| ad_id | varchar(255) | yes |  |  |
-| source | varchar(255) | yes | `'facebook'` |  |
-| created_at | timestamptz | yes | `now()` |  |
-
-**Keys / constraints.** `meta_attribution_log_pkey PRIMARY KEY (id)`  
-**Indexes.** `idx_meta_attribution_campaign` (campaign_id); `idx_meta_attribution_created_at` (created_at); `idx_meta_attribution_user_id` (user_id)
-
-**Notes / risks.** `user_id varchar(255)` (not 36). Written by `POST /attribution/meta` (`router/attribution.py:22`).
+**Removed 2026-12-24.** The first Meta ad tracking (this table, `POST /attribution/meta` writing it and the four `users` attribution columns) was removed from the code and the schema. `POST /attribution/meta` remains only as a stub so the app builds already in the stores get no 404. An existing database still has the table until the optional, commented-out `DROP` block at the end of `clockyn_ddl_latest.sql` is run. Ad tracking for Meta and Google will be added again as one new feature.
 
 ### Objects used by code but absent from the root DDL file
 
@@ -1631,7 +1609,7 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 | 10 | Medium | Missing PKs / uniqueness: `gen_invoices` (invoice_number/invoice_id), `gen_admin_login.phone_number`, `advance_details`, `admin_support`, `admin_subject_request`, `email_log`, `org_holidays`, `active_mail`; `users.mobile_number` not unique while login assumes it is. | Section 1. | Add PKs and unique constraints; clean duplicates first. |
 | 11 | Medium | Column length / vocabulary mismatches: `leads_info.status varchar(10)` vs `not_interested`; `users.name varchar(50)`, `users.email varchar(50)`, `holiday_name varchar(50)`; enum vs varchar status vocabularies. | Annotated per table. | Widen to `varchar(20)`/text and add CHECK constraints for status vocabularies. |
 | 12 | Medium | Hard deletes cascade by hand in code (company delete touches ~25 tables, account delete fewer) and leave orphans; no soft-delete or retention policy for PII/biometrics. | `company_functions.py:408-470`, `add_staff_function.py:740-800`, `ml/s3.py:356-398`. | Introduce `deleted_at`, scheduled purge, and FK `ON DELETE CASCADE` where appropriate. |
-| 13 | Low | Unbounded append tables with no retention job: `staff_location_logs`, `gen_webhook_events`, `meta_attribution_log`, expired OTP rows. | No scheduler exists in the app. | Add a nightly job (pg_cron or an external scheduler) and partition `staff_location_logs` by month. |
+| 13 | Low | Unbounded append tables with no retention job: `staff_location_logs`, `gen_webhook_events`, expired OTP rows. | No scheduler exists in the app. | Add a nightly job (pg_cron or an external scheduler) and partition `staff_location_logs` by month. |
 | 14 | Low | Duplicate/overlapping indexes (`attendance`: 6 indexes on 3 column sets; `users`: 11 indexes; `shift`: two unique indexes). | Section 4. | Drop `idx_attendance_user_date`, `idx_attendance_user_id`, `idx_attendance_org_id` (covered by composites) after checking plans. |
 | 15 | Low | Legacy objects: `firm_holidays` (replaced), `email_otp_verification` shape duplicate of mobile table, typo table `moblie_otp_verification`. | Section 4. | Drop or rename during the Clockyn migration. |
 

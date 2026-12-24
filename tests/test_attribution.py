@@ -70,3 +70,11 @@ def test_the_drop_statements_for_existing_databases_are_there_but_not_run():
     drops = [l for l in lines if "DROP" in l and "meta" in l.lower() or "attribution_platform" in l and "DROP" in l]
     assert len(drops) == 5 and all(l.startswith("-- ") for l in drops)        # commented out: nothing runs
     assert not any(l.startswith("DROP") and "install_source" in l for l in lines)
+
+
+def test_the_unused_meta_conversions_api_module_and_its_settings_are_gone():
+    assert not (ROOT / "services" / "meta_events.py").exists()
+    for name in (".env.example", "README.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for variable in ("META_ACCESS_TOKEN", "META_PIXEL_ID", "META_APP_ID", "META_CLIENT_TOKEN"):
+            assert variable not in text, f"{name}: {variable}"

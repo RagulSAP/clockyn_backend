@@ -64,7 +64,7 @@ clockyn-backend/
 │   ├── gen_dashboard.py    # /dashboard/*
 │   ├── profile_photo.py    # /profile/*
 │   ├── support.py          # /support/videos, /support/faqs (Video Hub and FAQ of the app's Support tab)
-│   ├── attribution.py      # /attribution/*
+│   ├── attribution.py      # /attribution/meta: a stub that only keeps the old app builds from getting a 404 (the first Meta tracking was removed)
 │   ├── version.py          # /version
 │   └── ws_badge.py         # /ws/badge WebSocket
 │
@@ -113,8 +113,7 @@ clockyn-backend/
 │   └── models/
 │       └── modelrgb.onnx   # Anti-spoof ONNX model
 │
-├── services/
-│   └── meta_events.py      # Meta Conversions API (CompleteRegistration, Subscribe, etc.)
+├── services/               # push_service.py (FCM), realtime.py (WebSocket fan-out)
 │
 ├── utils/
 │   ├── db_function.py      # (alias)
@@ -484,8 +483,6 @@ sequenceDiagram
 | `FACE_PRECHECK`, `FACE_ANTISPOOF` | `FACE_PRECHECK` (unset = on for Rekognition, off for `FACE_BACKEND=mock`; `1` / `0` force it): photos that cannot contain a face (shorter side < 80 px, mean luminance < 10, or one flat colour) are refused locally as `no_face` before any paid Rekognition call. `FACE_ANTISPOOF=1`: run the local ONNX anti-spoof model on a crop of the Rekognition bounding box before the match (default off, as the old code had it disabled; a spoof answers code `spoof_detected`). |
 | `FACE_DARK_THRESHOLD`, `FACE_BLUR_THRESHOLD`, `FACE_MIN_SIDE` | Face photo quality gates (`ml/face_quality.py`): minimum mean luminance 0..255 (default `45`), minimum Laplacian variance (default `40`), minimum shorter image side in px (default `200`). |
 | `FACE_MAX_CONCURRENCY`, `FACE_ATTEMPT_LOG` | `core_functions/face_metrics.py`: how many face operations (local decode + Rekognition calls) run at once per instance (default `8`, 1..16; was 2 for the CPU-bound local model) and `0`/`false`/`no`/`off` stops writing `face_attempt_log` rows (default on). |
-| `META_APP_ID`, `META_CLIENT_TOKEN` | Meta SDK |
-| `META_ACCESS_TOKEN`, `META_PIXEL_ID` | Meta Conversions API (optional) |
 | `RAZORPAY_WEBHOOK_SECRET` | Secret of the Razorpay webhook (`POST /webhook/razorpay`, URL registered in the Razorpay dashboard). The signature is checked on the raw request body; **when unset the webhook answers 503** (fail closed). Read on every call. |
 | `BILLING_ENFORCE_ORG_OWNER` | `0`/`false`/`no`/`off` turns off the check that `org_id` belongs to the admin calling `POST /orders/quote` / `/orders/create` (`org_info.parent_id` or the admin's own `users.org_id`). Default on. |
 

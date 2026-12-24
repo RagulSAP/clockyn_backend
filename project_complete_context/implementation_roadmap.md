@@ -177,7 +177,7 @@ Critical path: WP0 -> WP1 -> WP5 -> WP4 (about 22 engineer-days sequential). Two
 | C-11 | Payment account and branding | row in `gen_razorpay_key` with `status = 1` (key id, secret, mode; read with a 5-minute cache, `utils/razorpay.py:42-68`), `RAZORPAY_WEBHOOK_SECRET`, the webhook URL `https://<api>/webhook/razorpay` registered in the Razorpay dashboard, seller legal entity and GST details for invoices (`SELLER_*`), SAC code and place of supply (`gen_payment_functions.py:171, 181`) | checkout and tax invoices | WP10 |
 | (new) | SMS OTP | `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`; the wording and header are the provider's DLT-registered template, which must be re-registered for the new name (lead time) | OTP SMS | WP11 |
 | (new) | WhatsApp invitation | `MSG91_WHATSAPP_AUTH_KEY`, `MSG91_WHATSAPP_NUMBER`, `MSG91_WHATSAPP_TEMPLATE` (default name is the legacy template, `whatsapp_service.py:29`), approval lead time at the provider | staff onboarding message | WP11 |
-| (new) | Meta install attribution | `META_ACCESS_TOKEN`, `META_PIXEL_ID` (optional; `services/meta_events.py:23-24`) | `POST /attribution/meta` forwards events | optional |
+| (new) | Meta install attribution | removed 2026-12-24 (`services/meta_events.py`, the `META_*` variables and the `meta_*` columns); to be rebuilt for Meta and Google together | - | - |
 | (new) | Object storage | `S3_BUCKET_NAME`, `AWS_S3_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (prefer an instance role), proposed `S3_KEY_PREFIX` | photos, logos, embeddings, chat files | WP0/WP11 |
 | (new) | Database | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA` (required, `db_function.py:23-27`) | all data | WP0 |
 

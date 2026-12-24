@@ -90,7 +90,7 @@ Columns: caller = `src/api/<file>` + exported function + line of the call; evide
 
 | # | App caller | Route | Backend status | Evidence (file:line) | Required change | Pri | Effort | DB migration |
 |---|---|---|---|---|---|---|---|---|
-| 7 | `attribution.ts` `saveAttribution`:9 | `POST /attribution/meta` | EXISTS-MATCHES | router/attribution.py:21 | None | - | - | No |
+| 7 | ~~`attribution.ts` `saveAttribution`~~ (removed from the app 2026-12-24) | `POST /attribution/meta` | STUB | router/attribution.py | Old app builds still call it; it ignores the body. | - | - | No |
 
 #### `src/api/auth.ts` (15)
 

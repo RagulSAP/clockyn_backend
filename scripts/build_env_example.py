@@ -60,8 +60,6 @@ SECTIONS = [
         ("MSG91_WHATSAPP_TEMPLATE", "<approved template name>", False),
         ("FACE_BACKEND", "rekognition", False), ("REKOGNITION_REGION", "ap-south-1", False),
         ("REKOGNITION_COLLECTION_ID", "clockyn-faces", False), ("REKOGNITION_THRESHOLD", "90.0", False),
-        ("META_APP_ID", "<meta app id>", False), ("META_CLIENT_TOKEN", "<meta client token>", False),
-        ("META_ACCESS_TOKEN", "<meta access token>", False), ("META_PIXEL_ID", "<meta pixel id>", False),
     ]),
 ]
 # README defaults for the long tail (all optional). Anything not listed here is written as an empty commented line.

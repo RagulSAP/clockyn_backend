@@ -75,7 +75,7 @@ Guard counts over the 293 live (mounted, not shadowed) decorators: SELF=185, NON
 | 30 | version | router/version.py | `/version` |
 | 31 | ws_badge | router/ws_badge.py | `(none)` |
 | 32 | support | router/support.py | `(none)` |
-| 33 | attribution | router/attribution.py | `/attribution` |
+| 33 | attribution | router/attribution.py | `/attribution` (one stub route since 2026-12-24) |
 
 ### 2.1 Duplicate routes (shadowed handlers)
 
@@ -141,7 +141,7 @@ None found among same-method routes with equal segment counts.
 | PUT | `/plans/{plan_id}` | `update_plan_route` (router/gen_plans.py:82) | plans_subscriptions_billing | addressed by a bare resource id: no caller, no tenant (org) scoping |
 | DELETE | `/plans/{plan_id}` | `delete_plan_route` (router/gen_plans.py:86) | plans_subscriptions_billing | addressed by a bare resource id: no caller, no tenant (org) scoping |
 | GET | `/` | `home` (app.py:74) | platform_admin_dashboard | health/welcome text only |
-| GET | `/attribution/reports/meta-attribution` | `meta_attribution_report` (router/attribution.py:65) | platform_admin_dashboard | marketing attribution report of all users |
+| ~~GET~~ | ~~`/attribution/reports/meta-attribution`~~ | removed 2026-12-24 | platform_admin_dashboard | the Meta-only attribution report no longer exists |
 | GET | `/gen-dashboard/active-orgs` | `get_active_orgs_today_route` (router/gen_dashboard.py:126) | platform_admin_dashboard | operator data |
 | GET | `/gen-dashboard/me` | `admin_profile` (router/gen_dashboard.py:31) | platform_admin_dashboard | operator profile read by phone number only (no header check) |
 | PUT | `/gen-dashboard/me` | `update_profile` (router/gen_dashboard.py:41) | platform_admin_dashboard | operator profile read by phone number only (no header check) |
@@ -204,7 +204,7 @@ Columns: `#` sequential id; Params: `*` = required, types omitted (see the domai
 
 | # | Method | Full path | Handler | File:line | Params | response_model | Guard | Notes |
 |---|---|---|---|---|---|---|---|---|
-| 11 | POST | `/attribution/meta` | `save_meta_attribution` | router/attribution.py:22 | body `MetaAttributionRequest` {user_id*, campaign_id, adset_id, ad_id, source} | - | SELF | id: user_id |
+| 11 | POST | `/attribution/meta` | `legacy_attribution` | router/attribution.py | body {user_id}; every other field of the old body is ignored | - | SELF | id: user_id. A stub since 2026-12-24: reads and writes nothing, always `{success: true}` (old app builds still call it) |
 | 12 | POST | `/auth/upload-employee-profile/{user_id}` | `upload_employee_profile` | router/auth.py:353 | path `user_id`*; file `photo`* | - | SELF | anyone can overwrite any profile photo; id: user_id |
 | 13 | GET | `/auth/employee-profile/{user_id}` | `get_employee_profile` | router/auth.py:363 | path `user_id`* | - | SELF | id: user_id |
 | 14 | GET | `/employee/personal-details/{user_id}` | `get_employee_personal_details_endpoint` | router/employee.py:11 | path `user_id`* | EmployeePersonalDetails | SELF | PII by user id; id: user_id |
@@ -572,7 +572,7 @@ No live endpoints. The functions in `core_functions/daily_hourly_functions.py` (
 | # | Method | Full path | Handler | File:line | Params | response_model | Guard | Notes |
 |---|---|---|---|---|---|---|---|---|
 | 274 | GET | `/` | `home` | app.py:74 | - | - | NONE |  |
-| 275 | GET | `/attribution/reports/meta-attribution` | `meta_attribution_report` | router/attribution.py:65 | - | - | NONE |  |
+| 275 | ~~GET~~ | ~~`/attribution/reports/meta-attribution`~~ | removed 2026-12-24 | - | - | - | - |  |
 | 276 | POST | `/auth/admin-login` | `gen_admin_login_route` | router/auth.py:54 | body `GenAdminLoginRequest` {phone*} | - | OTP | phone must exist in gen_admin_login; OTP sent by SMS (router/auth.py:70-83) |
 | 277 | POST | `/auth/admin-login/verify-otp` | `gen_admin_verify_otp_route` | router/auth.py:98 | body `GenAdminOTPVerifyRequest` {phone*, otp*} | - | OTP | OTP check only; returns phone+role, issues no token (router/auth.py:110-127) |
 | 278 | GET | `/auth/gen-admin-users` | `list_gen_admin_users` | router/auth.py:187 | - | - | HDR | x-admin-id header = operator phone looked up in gen_admin_login, role_id must be 1 (router/auth.py:168-184) |
