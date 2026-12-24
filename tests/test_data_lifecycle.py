@@ -236,7 +236,7 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
     anon_sql, anon_params = cur.find("UPDATE users SET name = %s")[0]
     assert anon_params == (dl.ANON_NAME, "deleted-u2", "del-u2@x.invalid", NOW, "u2")
     for needle in ("device_token = NULL", "device_token_expires_at = NULL", "push_token = ''", "status = 2",
-                   "auth_epoch = COALESCE(auth_epoch, 0) + 1", "meta_campaign_id = NULL"):
+                   "auth_epoch = COALESCE(auth_epoch, 0) + 1", "install_source = NULL"):
         assert needle in anon_sql
     assert "role_id" not in anon_sql and "parent_id" not in anon_sql and "emp_id" not in anon_sql   # references stay
     assert ("commit",) in events and s3 == [("u2", ["https://b/f.jpg"])]

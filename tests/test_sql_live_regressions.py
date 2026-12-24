@@ -73,13 +73,6 @@ def test_group_by_lists_every_selected_column(rel):
     assert checked >= 2
 
 
-def test_meta_attribution_compares_status_with_an_integer():
-    """users.status is an integer column; comparing it with 'active' fails with 22P02 on every call."""
-    text = (ROOT / "router" / "attribution.py").read_text(encoding="utf-8")
-    assert "u.status = 'active'" not in text
-    assert "CASE WHEN u.status = 1 THEN u.user_id END" in text
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # helpers of the live checker
 # ---------------------------------------------------------------------------------------------------------------

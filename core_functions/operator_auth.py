@@ -2,7 +2,7 @@
 
 Operator routes are the vendor-side routes that no organisation user may call: `/gen-dashboard/*`,
 `/auth/gen-admin-users*`, plan and coupon administration, support / suggestion administration lists, invoice bulk
-download, attribution report, deletion requests (see `OPERATOR_RULES` in core_functions/auth_policy.py). An APP access
+download, deletion requests (see `OPERATOR_RULES` in core_functions/auth_policy.py). An APP access
 token (the bearer token of `utils/auth_token.py`) NEVER satisfies this guard: only an OPERATOR session token
 (`utils/operator_token.py`, other signing key and audience) is read from the `Authorization` header here.
 

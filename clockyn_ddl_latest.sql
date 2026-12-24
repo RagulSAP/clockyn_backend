@@ -866,20 +866,6 @@ CREATE UNIQUE INDEX manager_assignments_unique ON clockyn_dev.manager_assignment
 -----------
 
 
-CREATE TABLE clockyn_dev.meta_attribution_log (
-	id serial4 NOT NULL,
-	user_id varchar(255) NOT NULL,
-	campaign_id varchar(255) NULL,
-	adset_id varchar(255) NULL,
-	ad_id varchar(255) NULL,
-	"source" varchar(255) DEFAULT 'facebook'::character varying NULL,
-	created_at timestamptz DEFAULT now() NULL,
-	CONSTRAINT meta_attribution_log_pkey PRIMARY KEY (id)
-);
-CREATE INDEX idx_meta_attribution_campaign ON clockyn_dev.meta_attribution_log USING btree (campaign_id);
-CREATE INDEX idx_meta_attribution_created_at ON clockyn_dev.meta_attribution_log USING btree (created_at);
-CREATE INDEX idx_meta_attribution_user_id ON clockyn_dev.meta_attribution_log USING btree (user_id);
-
 -----------
 
 
@@ -1261,11 +1247,7 @@ CREATE TABLE clockyn_dev.users (
 	device_token varchar(36) NULL,
 	is_field_staff int4 DEFAULT 0 NULL,
 	push_token text NULL,
-	meta_campaign_id varchar(255) NULL,
-	meta_adset_id varchar(255) NULL,
-	meta_ad_id varchar(255) NULL,
-	install_source varchar(255) NULL,
-	attribution_platform varchar(50) NULL,
+	install_source varchar(255) NULL,                    -- where the company came from (broadcast filter + analytics); NULL = organic
 	device_token_expires_at timestamptz NULL,
 	auth_epoch int4 DEFAULT 0 NOT NULL,
 	-- manager_id (migration 034): the manager this staff member reports to / was created for. parent_id stays the organisation.
@@ -1882,3 +1864,15 @@ UPDATE clockyn_dev.support_faq
 SET question = REPLACE(question, 'Count Basis', 'Target Basis'),
     answer   = REPLACE(answer,   'Count Basis', 'Target Basis')
 WHERE question LIKE '%Count Basis%' OR answer LIKE '%Count Basis%';
+
+-- ─── OPTIONAL, NOT RUN: drop the removed Meta ad attribution columns and table from an existing database (after a backup) ────
+-- The first Meta ad tracking (POST /attribution/meta writing users.meta_* and meta_attribution_log) was removed from the code; ad tracking
+-- will be built again for Meta and Google together. New databases never create these (they are not in this file any more). An existing
+-- database keeps them, with every row written since launch, until you drop them yourself. The backend no longer reads or writes any of
+-- them. users.install_source is NOT in this list: broadcasts and analytics still use it. Nothing here runs: remove the leading "-- " only
+-- when you are sure.
+-- DROP TABLE IF EXISTS clockyn_dev.meta_attribution_log;
+-- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS meta_campaign_id;
+-- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS meta_adset_id;
+-- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS meta_ad_id;
+-- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS attribution_platform;

@@ -103,14 +103,13 @@ OPERATOR_RULES: Tuple[Tuple[object, str], ...] = (
     (("GET",), "/plans/all"),
     (("POST",), "/plans"),
     (("PUT", "DELETE"), "/plans/{}"),
-    # suggestion / attribution / invoice administration lists
+    # suggestion / invoice administration lists
     (("GET",), "/company/deletion-requests"),
     (("GET",), "/company/suggest-feature"),
     (("GET",), "/company/suggest-feature/with-replies"),
     (("POST",), "/company/suggest-feature/{}/reply"),
     (("GET",), "/invoice/bulk-download"),
     (("GET",), "/invoice/bulk-download-link"),     # mints the signed link of the bulk download (WP12 K2)
-    (("GET",), "/attribution/reports/meta-attribution"),
     (("POST",), "/admin/lifecycle/purge-deleted"),    # retention purge of soft-deleted staff (WP6, D-14)
 )
 

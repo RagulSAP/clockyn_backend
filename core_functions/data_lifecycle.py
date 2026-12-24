@@ -175,12 +175,11 @@ def blank_additional_info(cursor, user_id: str, now: datetime) -> None:
 
 def anonymise_user_row(cursor, user_id: str, now: datetime) -> None:
     """Anonymise the users row in place: status 2 (deleted: the login reports it), placeholder name / mobile / e-mail,
-    device and push tokens cleared, attribution identifiers cleared, bearer tokens revoked (auth_epoch + 1). The row,
+    device and push tokens cleared, install source cleared, bearer tokens revoked (auth_epoch + 1). The row,
     its ids, role, branch, department, employee id and organisation stay so every reference keeps resolving."""
     cursor.execute(
         """UPDATE users SET name = %s, mobile_number = %s, email = %s, device_token = NULL,
-           device_token_expires_at = NULL, push_token = '', meta_campaign_id = NULL, meta_adset_id = NULL,
-           meta_ad_id = NULL, install_source = NULL, attribution_platform = NULL, status = 2,
+           device_token_expires_at = NULL, push_token = '', install_source = NULL, status = 2,
            auth_epoch = COALESCE(auth_epoch, 0) + 1, updated_at = %s WHERE user_id = %s""",
         (ANON_NAME, anonymous_mobile(user_id), anonymous_email(user_id), now, user_id),
     )

@@ -102,7 +102,6 @@ def test_the_operator_list_covers_the_platform_routes():
                    ("DELETE", "/plans/coupons/{}"), ("GET", "/plans/all"), ("POST", "/plans/"), ("PUT", "/plans/{}"),
                    ("DELETE", "/plans/{}"),
                    ("GET", "/invoice/bulk-download"), ("GET", "/company/deletion-requests"),
-                   ("GET", "/attribution/reports/meta-attribution"),
                    ("GET", "/gen-dashboard/referrals"), ("POST", "/gen-dashboard/referrals/rewards/{}/void")):
         assert kind_of(*needle) == P.OPERATOR, needle
     assert len(operator) >= 20
