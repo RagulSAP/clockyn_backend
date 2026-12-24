@@ -42,8 +42,8 @@ class FakeConn:
         return self.cur
 
 
-def row(latest="1.0.0", minimum="1.0.0", force=False, message=None, url=None):
-    return {"latest_version": latest, "min_supported": minimum, "force_update": force, "message": message, "store_url": url}
+def row(latest="1.0.0", minimum="1.0.0", force=False, message=None):
+    return {"latest_version": latest, "min_supported": minimum, "force_update": force, "message": message}
 
 
 @pytest.fixture
@@ -101,14 +101,12 @@ def test_compare_versions(a, b, expected):
     assert vf.compare_versions(vf.parse_version(a), vf.parse_version(b)) == expected
 
 
-def test_resolve_store_url(monkeypatch):
+def test_store_url_for(monkeypatch):
     monkeypatch.setenv("ANDROID_STORE_URL", " https://play.example/app ")
     monkeypatch.delenv("IOS_STORE_URL", raising=False)
-    assert vf.resolve_store_url("https://row.example", "android") == "https://row.example"
-    assert vf.resolve_store_url(None, "android") == "https://play.example/app"
-    assert vf.resolve_store_url("   ", "android") == "https://play.example/app"
-    assert vf.resolve_store_url(None, "ios") is None
-    assert vf.resolve_store_url(None, "web") is None
+    assert vf.store_url_for("android") == "https://play.example/app"
+    assert vf.store_url_for("ios") is None
+    assert vf.store_url_for("web") is None
 
 
 # ---- route ------------------------------------------------------------------
@@ -203,15 +201,21 @@ def test_unparsable_row_versions_do_not_raise(make_client):
     assert r.json()["data"]["update_required"] is False and r.json()["data"]["force_update"] is False
 
 
-def test_store_url_from_row_wins_then_env(make_client, monkeypatch):
+def test_store_url_comes_from_the_environment_per_platform(make_client, monkeypatch):
     monkeypatch.setenv("ANDROID_STORE_URL", "https://play.example/clockyn")
     monkeypatch.setenv("IOS_STORE_URL", "https://apps.example/clockyn")
-    client, _ = make_client(FakeCursor(row(url="https://row.example/a")))
-    assert call(client, platform="android", version="1.0.0", app_id="x").json()["data"]["store_url"] == "https://row.example/a"
-    client, _ = make_client(FakeCursor(row(url="")))
+    client, _ = make_client(FakeCursor(row()))
     assert call(client, platform="android", version="1.0.0", app_id="x").json()["data"]["store_url"] == "https://play.example/clockyn"
-    client, _ = make_client(FakeCursor(row(url=None)))
     assert call(client, platform="ios", version="1.0.0", app_id="x").json()["data"]["store_url"] == "https://apps.example/clockyn"
+
+
+def test_only_the_active_row_is_read_and_no_store_url_column(make_client):
+    cursor = FakeCursor(row())
+    client, _ = make_client(cursor)
+    call(client, platform="android", version="1.0.0", app_id="x")
+    sql, params = cursor.sql[-1]
+    assert "status = 1" in sql and "store_url" not in sql
+    assert params == ("x", "android")
 
 
 def test_store_url_env_is_read_at_request_time(make_client, monkeypatch):

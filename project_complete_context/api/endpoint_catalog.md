@@ -75,6 +75,7 @@ Guard counts over the 293 live (mounted, not shadowed) decorators: SELF=185, NON
 | 30 | version | router/version.py | `/version` |
 | 31 | ws_badge | router/ws_badge.py | `(none)` |
 | 32 | support | router/support.py | `(none)` |
+| 34 | app_versions | router/app_versions.py | `/app-versions` (Console, since 2026-12-24): `GET` (operator) current release per platform + history + store links, `POST` add a release for Android and/or iPhone (role_id 1), `PATCH /{id}` edit the current row (role_id 1) |
 | 33 | attribution | router/attribution.py | `/attribution`: since 2026-12-24 `POST /install` (where a company came from, app), `GET /reports/ad-attribution` and `GET /reports/daily` (operator), and the `POST /meta` stub for old app builds |
 
 ### 2.1 Duplicate routes (shadowed handlers)

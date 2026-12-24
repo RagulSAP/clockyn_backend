@@ -329,7 +329,7 @@ def test_one_year_is_allowed_and_a_daily_error_is_a_500_without_the_error_text(m
 
 # ── the schema ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def _table_columns(sql: str, table: str):
-    body = re.search(rf"CREATE TABLE IF NOT EXISTS (?:clockyn_dev\.)?{table} \((.*?)\n\);", sql, re.S).group(1)
+    body = re.search(rf"CREATE TABLE IF NOT EXISTS (?:clockyn_(?:dev|prod)\.)?{table} \((.*?)\n\);", sql, re.S).group(1)
     cols = []
     for line in body.splitlines():
         line = line.strip()

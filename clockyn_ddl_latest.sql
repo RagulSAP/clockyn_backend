@@ -166,8 +166,9 @@ CREATE TABLE clockyn_dev.announcement_recipients (
 
 -- drift table (router/version.py). app_id follows gap analysis P0-8: it lets one
 -- backend serve several apps; a request without app_id means the 'legacy' rows.
--- router/version.py reads the row for (app_id, platform); a NULL or empty store_url is filled at read time
--- from ANDROID_STORE_URL / IOS_STORE_URL.
+-- Release history (Console > App versions, migration 045): one row per release and platform; status 1 = the current release, the
+-- one router/version.py compares the installed app with, status 0 = an older release kept as history. The store link is not stored
+-- here: it comes from ANDROID_STORE_URL / IOS_STORE_URL (and the app id from APP_ID).
 CREATE TABLE clockyn_dev.app_version_control (
 	id serial4 NOT NULL,
 	app_id varchar(100) DEFAULT 'legacy' NOT NULL,
@@ -176,11 +177,13 @@ CREATE TABLE clockyn_dev.app_version_control (
 	min_supported varchar(20) DEFAULT '1.0.0' NOT NULL,
 	force_update bool DEFAULT false NOT NULL,
 	message text NULL,
-	store_url text NULL,
 	updated_at timestamptz DEFAULT now() NOT NULL,
+	status int2 DEFAULT 1 NOT NULL,        -- 1 = the current release of (app_id, platform), 0 = an older release kept as history
+	created_by varchar(255) NULL,          -- the operator who added the release in Console > App versions
 	CONSTRAINT app_version_control_pkey PRIMARY KEY (id),
-	CONSTRAINT app_version_control_app_platform_key UNIQUE (app_id, platform)
+	CONSTRAINT app_version_control_status_check CHECK (status IN (0, 1))
 );
+CREATE UNIQUE INDEX app_version_control_active_key ON clockyn_dev.app_version_control USING btree (app_id, platform) WHERE status = 1;
 
 ---------
 
@@ -1412,14 +1415,14 @@ WHERE NOT EXISTS (
 	WHERE s.setting_id = v.setting_id OR s.setting_name = v.setting_name
 );
 
--- app_version_control: one row per platform for the new app (design P0-8).
--- store_url NULL = taken from env ANDROID_STORE_URL / IOS_STORE_URL at read time (or set a URL here).
--- OWNER: when releasing, raise the latest/min versions.
-INSERT INTO clockyn_dev.app_version_control (app_id, platform, latest_version, min_supported, force_update, message, store_url)
+-- app_version_control: the first release of each platform for the new app (design P0-8), status 1 = current.
+-- The store link is NOT here: it comes from ANDROID_STORE_URL / IOS_STORE_URL. The app id is APP_ID (default com.clockyn.app).
+-- OWNER: after each store release add the new version in Console > App versions (it becomes the current row, the old one stays as history).
+INSERT INTO clockyn_dev.app_version_control (app_id, platform, latest_version, min_supported, force_update, message, status)
 VALUES
-	('com.clockyn.app', 'android', '1.0.0', '1.0.0', false, NULL, NULL),
-	('com.clockyn.app', 'ios',     '1.0.0', '1.0.0', false, NULL, NULL)
-ON CONFLICT (app_id, platform) DO NOTHING;
+	('com.clockyn.app', 'android', '1.0.0', '1.0.0', false, NULL, 1),
+	('com.clockyn.app', 'ios',     '1.0.0', '1.0.0', false, NULL, 1)
+ON CONFLICT (app_id, platform) WHERE status = 1 DO NOTHING;
 
 -- ─── ALTER: max_sessions_per_day on attendance_rule (run once on existing databases) ─────────
 -- Adds the configurable daily punch-in session limit per organisation.
@@ -1902,3 +1905,29 @@ CREATE INDEX IF NOT EXISTS idx_install_attribution_created ON clockyn_dev.instal
 -- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS meta_adset_id;
 -- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS meta_ad_id;
 -- ALTER TABLE clockyn_dev.users DROP COLUMN IF EXISTS attribution_platform;
+
+-- ─── ALTER: release history on app_version_control (migration 045; run once on existing databases) ──────────────────────────────
+-- app_version_control becomes the release history of the app: one row per release and platform, status 1 = the current release (the one
+-- GET /version/check compares the app with), status 0 = an older release kept as history. Console > App versions adds a release (the old
+-- current row becomes status 0). The unique key (app_id, platform) is replaced by a unique index on the status 1 rows only, so a platform
+-- can have many history rows and exactly one current row. Every existing row becomes the current release (status 1).
+-- Safe to run BEFORE the new backend is deployed (the old backend reads the same rows) and safe to run twice.
+-- The store link is no longer a column: the backend reads ANDROID_STORE_URL / IOS_STORE_URL. Drop store_url only AFTER the new backend
+-- is live (see the OPTIONAL block below): the old backend still selects that column.
+ALTER TABLE clockyn_dev.app_version_control ADD COLUMN IF NOT EXISTS status int2 NOT NULL DEFAULT 1;
+ALTER TABLE clockyn_dev.app_version_control ADD COLUMN IF NOT EXISTS created_by varchar(255) NULL;
+DO $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'app_version_control_status_check'
+	               AND conrelid = to_regclass('clockyn_dev.app_version_control')) THEN
+		ALTER TABLE clockyn_dev.app_version_control ADD CONSTRAINT app_version_control_status_check CHECK (status IN (0, 1));
+	END IF;
+END $$;
+ALTER TABLE clockyn_dev.app_version_control DROP CONSTRAINT IF EXISTS app_version_control_app_platform_key;
+CREATE UNIQUE INDEX IF NOT EXISTS app_version_control_active_key ON clockyn_dev.app_version_control USING btree (app_id, platform) WHERE status = 1;
+
+-- ─── OPTIONAL, NOT RUN: drop the store_url column of app_version_control (after the new backend is live and after a backup) ───────
+-- The store link now comes from the server settings ANDROID_STORE_URL / IOS_STORE_URL; the new backend never reads this column. The old
+-- backend still selects it, so run this only when every ECS task runs the new backend. Nothing here runs: remove the leading "-- " only
+-- when you are sure.
+-- ALTER TABLE clockyn_dev.app_version_control DROP COLUMN IF EXISTS store_url;

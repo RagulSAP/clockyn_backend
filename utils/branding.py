@@ -14,7 +14,8 @@ environment (see the Environment Variables table in README.md).
     SELLER_GSTIN / SELLER_CIN / SELLER_EMAIL / SELLER_PHONE                 (default empty)
     SELLER_SAC               SAC code on invoice items                      (default 998314)
     SELLER_PLACE_OF_SUPPLY   text shown as Place of Supply                  (default empty)
-    ANDROID_STORE_URL / IOS_STORE_URL   store listings (also used by the version check)
+    ANDROID_STORE_URL / IOS_STORE_URL   store listings (the version check returns them as store_url; there is no store_url column)
+    APP_ID                   application id of the mobile app (bundle id / package)   (default com.clockyn.app)
     BRAND_LOGO_FILE          logo file name inside static/                  (default brand_logo.png)
     EMAIL_LOGO_FILE          logo file in static/ shown in the welcome e-mail header, attached inline  (default email_logo.png)
     EMAIL_LOGO_URL           https address of a hosted e-mail logo; wins over EMAIL_LOGO_FILE (no attachment)  (default empty)
@@ -28,6 +29,7 @@ from typing import List, Optional
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 
 DEFAULT_APP_NAME = "Clockyn"
+DEFAULT_APP_ID = "com.clockyn.app"
 DEFAULT_SAC = "998314"
 
 
@@ -66,6 +68,12 @@ def support_url() -> str:
 
 def website_url() -> str:
     return _env("WEBSITE_URL")
+
+
+def app_id() -> str:
+    """The mobile app's application id: the app_id of the app_version_control rows (Console > App versions) and what the app sends
+    to GET /version/check."""
+    return _env("APP_ID", DEFAULT_APP_ID)
 
 
 def android_store_url() -> str:

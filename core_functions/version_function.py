@@ -1,8 +1,9 @@
 """App version policy: which app (app_id) on which platform must update, and whether the update is forced.
 
-Table `app_version_control` holds one row per (app_id, platform). A request without app_id belongs to the
-legacy app (app_id 'legacy'), so its behaviour does not change; an unknown app_id never falls back to
-the legacy row.
+Table `app_version_control` keeps the release history: one row per release and platform, and exactly one ACTIVE row (status = 1)
+per (app_id, platform), which is the policy the app is checked against. Console > App versions adds a release (the old active row
+becomes status 0). A request without app_id belongs to the legacy app (app_id 'legacy'), so its behaviour does not change; an
+unknown app_id never falls back to the legacy row. The store link is NOT in the table: it comes from ANDROID_STORE_URL / IOS_STORE_URL.
 """
 import logging
 import re
@@ -37,10 +38,8 @@ def compare_versions(a, b):
     return (a > b) - (a < b)
 
 
-def resolve_store_url(row_url, platform):
-    """The row's store url, else the platform's env value (ANDROID_STORE_URL / IOS_STORE_URL via utils.branding) read now, else None."""
-    if isinstance(row_url, str) and row_url.strip():
-        return row_url.strip()
+def store_url_for(platform):
+    """The platform's store listing from the environment (ANDROID_STORE_URL / IOS_STORE_URL via utils.branding), read now, else None."""
     from_env = _STORE_URL_ENV.get(platform)
     return (from_env() or "").strip() or None if from_env else None
 
@@ -61,8 +60,8 @@ def check_app_version(cursor, platform, version, app_id=None):
     app_id = (app_id or "").strip() or LEGACY_APP_ID
 
     cursor.execute(
-        "SELECT latest_version, min_supported, force_update, message, store_url "
-        "FROM app_version_control WHERE app_id = %s AND platform = %s",
+        "SELECT latest_version, min_supported, force_update, message "
+        "FROM app_version_control WHERE app_id = %s AND platform = %s AND status = 1",
         (app_id, platform),
     )
     row = cursor.fetchone()
@@ -72,7 +71,7 @@ def check_app_version(cursor, platform, version, app_id=None):
 
     latest_text = row["latest_version"]
     message = row["message"]
-    store_url = resolve_store_url(row["store_url"], platform)
+    store_url = store_url_for(platform)
 
     current = parse_version(version)
     latest = parse_version(latest_text)

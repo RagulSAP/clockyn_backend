@@ -13,8 +13,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_fresh_ddl as B  # noqa: E402
 import check_schema_consistency as C  # noqa: E402
 
+SCHEMA = B.DEFAULT_SCHEMA          # the committed fresh file is written for the production schema (clockyn_prod); the latest file says clockyn_dev
 LATEST = (ROOT / "clockyn_ddl_latest.sql").read_text(encoding="utf-8")
 FRESH = (ROOT / "clockyn_ddl_fresh.sql").read_text(encoding="utf-8")
+FRESH_AS_BASELINE = FRESH.replace(SCHEMA, B.BASELINE_SCHEMA)
 
 
 def code(sql: str) -> str:
@@ -30,7 +32,7 @@ def test_the_fresh_file_is_up_to_date():
 
 
 def test_same_schema_as_the_latest_file():
-    a, b = C.load_catalog(LATEST), C.load_catalog(FRESH, "clockyn_ddl_fresh.sql")
+    a, b = C.load_catalog(LATEST), C.load_catalog(FRESH_AS_BASELINE, "clockyn_ddl_fresh.sql")
     assert not a.errors and not b.errors, (a.errors, b.errors)
     assert sorted(a.tables) == sorted(b.tables) and len(a.tables) == 83
     for name, table in a.tables.items():
@@ -40,7 +42,7 @@ def test_same_schema_as_the_latest_file():
 
 
 def test_same_default_rows_as_the_latest_file():
-    fresh, latest = inserts(FRESH), inserts(LATEST)
+    fresh, latest = [i.replace(SCHEMA, B.BASELINE_SCHEMA) for i in inserts(FRESH)], inserts(LATEST)
     # the order differs on purpose (the fresh file seeds after every table exists); the rows are the same
     assert fresh and sorted(fresh) == sorted(i for i in latest if i in fresh)
     # the only INSERT of the latest file that the fresh file leaves out is the "existing database" copy of the plan rows
@@ -50,7 +52,7 @@ def test_same_default_rows_as_the_latest_file():
 
 
 def test_the_default_plans_are_three_durations_of_each_plan():
-    seed = next(i for i in inserts(FRESH) if "clockyn_dev.gen_plans" in i)
+    seed = next(i for i in inserts(FRESH) if SCHEMA + ".gen_plans" in i)
     rows = re.findall(r"\((\d+), '(\w+)',\s*(\d+),\s*([\d.]+),\s*(\d+)\)", seed)
     assert {(n, int(m), int(f)) for _, n, m, _, f in rows} == {
         (n, m, f) for n in ("Core", "Prime", "Elite") for m, f in ((1, 0), (6, 1), (12, 2))}
@@ -67,8 +69,9 @@ def test_nothing_in_it_changes_an_existing_table():
 
 
 def test_every_object_is_qualified_with_the_one_schema():
-    assert re.search(r"CREATE SCHEMA IF NOT EXISTS clockyn_dev;", FRESH)
+    assert re.search(r"CREATE SCHEMA IF NOT EXISTS " + SCHEMA + ";", FRESH)
+    assert B.BASELINE_SCHEMA not in FRESH
     body = code(FRESH).replace(" IF NOT EXISTS", "")
-    unqualified = re.findall(r"(?im)^CREATE (?:TABLE|SEQUENCE|TYPE) (?!clockyn_dev\.)\S+", body)
+    unqualified = re.findall(r"(?im)^CREATE (?:TABLE|SEQUENCE|TYPE) (?!" + SCHEMA + r"\.)\S+", body)
     assert unqualified == []
-    assert len(re.findall(r"(?im)^CREATE (?:UNIQUE )?INDEX \S+ ON clockyn_dev\.", body)) == len(re.findall(r"(?im)^CREATE (?:UNIQUE )?INDEX ", body))
+    assert len(re.findall(r"(?im)^CREATE (?:UNIQUE )?INDEX \S+ ON " + SCHEMA + r"\.", body)) == len(re.findall(r"(?im)^CREATE (?:UNIQUE )?INDEX ", body))

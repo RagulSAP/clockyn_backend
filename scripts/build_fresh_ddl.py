@@ -8,6 +8,8 @@ only exists to change an existing database, and writes a header made for a new d
 
     python scripts/build_fresh_ddl.py            # rewrite clockyn_ddl_fresh.sql
     python scripts/build_fresh_ddl.py --check    # exit 1 when clockyn_ddl_fresh.sql is out of date (used by the tests)
+    python scripts/build_fresh_ddl.py --schema clockyn_stage --out C:\\POC\\clockyn_stage_schema.sql
+                                                 # the same file for another schema name (the committed file says clockyn_prod)
 
 Edit `clockyn_ddl_latest.sql`, then run this script. Do not edit `clockyn_ddl_fresh.sql` by hand.
 """
@@ -19,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LATEST = ROOT / "clockyn_ddl_latest.sql"
 FRESH = ROOT / "clockyn_ddl_fresh.sql"
+BASELINE_SCHEMA = "clockyn_dev"      # the schema name written in clockyn_ddl_latest.sql
+DEFAULT_SCHEMA = "clockyn_prod"      # the schema name of the committed clockyn_ddl_fresh.sql (the production schema)
 
 BLOCK = re.compile(r"^-- ─── ", re.M)            # every "run once on existing databases" block starts with this marker
 RULE = "-- " + "=" * 76
@@ -63,7 +67,7 @@ def _title(block: str) -> str:
     return block.splitlines()[0][len("-- ─── "):]
 
 
-def build(latest_text: str) -> str:
+def build(latest_text: str, schema: str = DEFAULT_SCHEMA) -> str:
     text = latest_text.replace("\r\n", "\n")
     first_block = BLOCK.search(text)
     seed_banner = text.index(f"{RULE}\n-- 7. SEED DATA") if f"{RULE}\n-- 7. SEED DATA" in text else -1
@@ -115,14 +119,22 @@ def build(latest_text: str) -> str:
                       r"(?i)\bALTER\s+(INDEX|SEQUENCE|COLUMN)\b"):
         if re.search(forbidden, code):
             raise SystemExit(f"the fresh file would contain a statement that changes an existing database ({forbidden})")
-    return out
+    return re.sub(r"\b" + BASELINE_SCHEMA + r"\b", schema, out)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="only verify that clockyn_ddl_fresh.sql is up to date")
+    ap.add_argument("--schema", default=DEFAULT_SCHEMA, help=f"schema name written into the file (default {DEFAULT_SCHEMA}, the committed file)")
+    ap.add_argument("--out", help="where to write the file (default clockyn_ddl_fresh.sql; with --schema: clockyn_ddl_fresh_<schema>.sql)")
     args = ap.parse_args(argv)
-    fresh = build(LATEST.read_text(encoding="utf-8"))
+    if not re.match(r"^[a-z][a-z0-9_]{0,62}$", args.schema):
+        print("--schema must be lower-case letters, digits and underscores, starting with a letter", file=sys.stderr)
+        return 2
+    if args.check and (args.schema != DEFAULT_SCHEMA or args.out):
+        print("--check only verifies the committed file: do not combine it with --schema or --out", file=sys.stderr)
+        return 2
+    fresh = build(LATEST.read_text(encoding="utf-8"), args.schema)
     if args.check:
         current = FRESH.read_text(encoding="utf-8").replace("\r\n", "\n") if FRESH.exists() else ""
         if current != fresh:
@@ -130,8 +142,9 @@ def main(argv=None) -> int:
             return 1
         print("clockyn_ddl_fresh.sql is up to date")
         return 0
-    FRESH.write_text(fresh, encoding="utf-8", newline="\n")
-    print(f"wrote {FRESH.name} ({len(fresh.splitlines())} lines)")
+    target = Path(args.out) if args.out else (FRESH if args.schema == DEFAULT_SCHEMA else ROOT / f"clockyn_ddl_fresh_{args.schema}.sql")
+    target.write_text(fresh, encoding="utf-8", newline="\n")
+    print(f"wrote {target.name} ({len(fresh.splitlines())} lines, schema {args.schema})")
     return 0
 
 

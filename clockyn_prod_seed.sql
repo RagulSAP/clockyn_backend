@@ -1,17 +1,16 @@
 -- ============================================================================
 -- Clockyn: rows to add after creating the NEW schema  clockyn_prod
 -- ============================================================================
--- Run this AFTER the schema is created from clockyn_ddl_fresh.sql (copy with  clockyn_dev  replaced by  clockyn_prod ):
+-- Run this AFTER the schema is created from clockyn_ddl_fresh.sql. That file is written for the schema  clockyn_prod  (no renaming needed):
 --
---   $t = [IO.File]::ReadAllText('C:\POC\clockyn_backend\clockyn_ddl_fresh.sql')
---   [IO.File]::WriteAllText('C:\POC\clockyn_prod_schema.sql', ($t -replace '\bclockyn_dev\b','clockyn_prod'), (New-Object Text.UTF8Encoding $false))
---   psql -h <host> -U <user> -d <db> -v ON_ERROR_STOP=1 -f C:\POC\clockyn_prod_schema.sql
+--   psql -h <host> -U <user> -d <db> -v ON_ERROR_STOP=1 -f clockyn_ddl_fresh.sql
 --
--- Do NOT run clockyn_ddl_fresh.sql unchanged in the database that also holds clockyn_dev: it is written for clockyn_dev.
+-- (A file for another schema name:  python scripts/build_fresh_ddl.py --schema <name> --out <file>.sql )
 -- The fresh file already seeds: the three roles, the ten manager permission names, the 1 / 6 / 12 month plan rows (placeholder
 -- prices), Refer & Earn at 10 percent and one app_version_control row per phone type. Do not insert those again.
 --
 -- THIS FILE
+--   Part 0  ONLY IF clockyn_prod was created from an OLDER clockyn_ddl_fresh.sql (before Console > App versions): app release history columns
 --   Part 1  MUST DO     operator login, Razorpay key, real plan prices
 --   Part 2  COPY FROM DEV  FAQs and guide videos (unchanged, so copied from the clockyn_dev schema), app version, coupons note
 --   Part 3  OPTIONAL    copy operators and coupons from clockyn_dev too, commented out
@@ -22,6 +21,28 @@
 -- ============================================================================
 
 SET search_path TO clockyn_prod;
+
+
+-- ============================================================================
+-- PART 0: app release history (migration 045). Run it only if clockyn_prod already exists from the older fresh file; a schema
+-- created from the current clockyn_ddl_fresh.sql has all of this already. Safe to run twice and safe BEFORE the new backend is deployed.
+-- Existing rows become the current release (status 1). To check first:  SELECT column_name FROM information_schema.columns
+--   WHERE table_schema = 'clockyn_prod' AND table_name = 'app_version_control';   (status and created_by present = nothing to do)
+-- ============================================================================
+ALTER TABLE clockyn_prod.app_version_control ADD COLUMN IF NOT EXISTS status int2 NOT NULL DEFAULT 1;
+ALTER TABLE clockyn_prod.app_version_control ADD COLUMN IF NOT EXISTS created_by varchar(255) NULL;
+DO $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'app_version_control_status_check'
+	               AND conrelid = to_regclass('clockyn_prod.app_version_control')) THEN
+		ALTER TABLE clockyn_prod.app_version_control ADD CONSTRAINT app_version_control_status_check CHECK (status IN (0, 1));
+	END IF;
+END $$;
+ALTER TABLE clockyn_prod.app_version_control DROP CONSTRAINT IF EXISTS app_version_control_app_platform_key;
+CREATE UNIQUE INDEX IF NOT EXISTS app_version_control_active_key ON clockyn_prod.app_version_control USING btree (app_id, platform) WHERE status = 1;
+
+-- Later, only AFTER every ECS task runs the new backend (the old one still selects this column), and after a backup:
+-- ALTER TABLE clockyn_prod.app_version_control DROP COLUMN IF EXISTS store_url;
 
 
 -- ============================================================================
@@ -53,9 +74,9 @@ UPDATE clockyn_prod.gen_plans SET plan_amount = <elite price> WHERE plan_name = 
 -- PART 2: COPY FROM DEV (FAQs and guide videos are unchanged) AND APP VERSION
 -- ============================================================================
 
--- 2.1 App version. The fresh file seeds 1.0.0 for android and ios. Raise latest_version to the build that is in the stores.
---     Leave min_supported and force_update alone unless you want to force an update.
--- UPDATE clockyn_prod.app_version_control SET latest_version = '<store version>' WHERE app_id = 'com.clockyn.app';
+-- 2.1 App version. The fresh file seeds 1.0.0 for android and ios as the current release. After each store release add the new
+--     version in Console > App versions (it becomes the current row and the old one stays as history), not here. The store links come
+--     from the ECS settings ANDROID_STORE_URL / IOS_STORE_URL and the app id from APP_ID (default com.clockyn.app).
 
 -- 2.2 FAQs: copied from dev (same wording, buckets, order and status). Safe to run twice: a question that already exists
 --     (compared case-insensitively, unique index support_faq_question_key) is skipped. Ids are new; the order is kept by sort_order.

@@ -542,13 +542,14 @@ def test_latest_ddl_has_the_columns_in_users_and_a_guarded_end_block():
     assert "welcome_email_attempts int4 DEFAULT 0 NOT NULL" in users
     assert "welcome_email_last_attempt_at timestamptz NULL" in users
     tail = DDL[DDL.index("ALTER: one-time welcome e-mail columns"):]
+    tail = tail[:tail.find("\n-- ─── ", 1)] if "\n-- ─── " in tail[1:] else tail      # this block only, not the ones added after it
     body = code(tail)
     assert len(re.findall(r"\bDO\s+\$\$", body)) == 1 and "table_schema = 'clockyn_dev'" in body
     assert body.index("NOT EXISTS") < body.index("ADD COLUMN") < body.index("UPDATE")
 
 
 def test_a_fresh_database_has_the_columns_and_no_backfill():
-    users = re.search(r"CREATE TABLE clockyn_dev\.users \((.*?)\n\);", FRESH, re.S).group(1)
+    users = re.search(r"CREATE TABLE clockyn_(?:dev|prod)\.users \((.*?)\n\);", FRESH, re.S).group(1)
     assert "welcome_email_sent_at timestamptz NULL" in users and "welcome_email_attempts int4 DEFAULT 0 NOT NULL" in users
     assert "welcome_email_sent_at = now()" not in FRESH
 
