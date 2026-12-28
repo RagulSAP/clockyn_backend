@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT))
 # ══════════════════════════════════════════════════════════════════════════════
 #  EDIT HERE
 # ══════════════════════════════════════════════════════════════════════════════
-EMAIL_LIST = ""          # paste the addresses between the quotes, separated by commas:  "asha@example.com, ravi@example.com"
+EMAIL_LIST = "gokulavanisk01@gmail.com, smartapppicker@gmail.com"          # paste the addresses between the quotes, separated by commas:  "asha@example.com, ravi@example.com"
 SUBJECT = "Clockyn: attendance, team and payroll, all in one app"
 FREE_TRIAL = "1-month free trial"
 SUPPORT_HOURS = "Mon to Fri, 10 AM to 6 PM IST"     # the in-app Live Chat hours
