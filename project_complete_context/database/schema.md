@@ -1604,6 +1604,12 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 **Keys / indexes.** PK `id`; `meta_event_log_event_key_key UNIQUE (event_key)`; `idx_meta_event_log_due` (status, next_attempt_at); `idx_meta_event_log_created` (created_at DESC). No foreign keys (billing records outlive an account).  
 **Notes.** `failed` with `next_attempt_at` set = a retry is due (backoff 1, 2, 4 ... minutes up to 6 h, 10 attempts); `failed` with `next_attempt_at` NULL = gave up. `skipped` = not sent on purpose, `last_error` says why: `meta_not_configured`, `no_meta_identity`, `zero_value`, `account_deleted`. Account deletion sets `user_id` / `org_id` to NULL and cancels unsent rows. The retry tick (`META_CAPI_SCHEDULER`) re-sends due rows and records activated orders that have no row.
 
+#### `support_video`
+
+**Purpose.** The guide videos of the app's Support > Video Hub (`GET /support/videos` lists the `status = 1` rows, oldest id first) and of Console > Videos (`/support-videos`, `core_functions/support_video_functions.py`). Created in an earlier migration; migration 047 (2026-12-29) added three NULLable detail columns (existing rows stay valid with NULLs).  
+**Columns.** `id int4` (identity, PK), `video_name varchar(150) NOT NULL`, `s3_path varchar(500) NOT NULL` (S3 key below `guide_videos/`), `status int2 NOT NULL DEFAULT 1` (1 = shown in the app, 0 = hidden, CHECK), `created_at timestamptz NOT NULL`, `duration_seconds int4 NULL` (CHECK NULL or 0..86400), `thumbnail_path varchar(300) NULL` (S3 key below `guide_videos/thumbs/`), `description varchar(300) NULL`.  
+**Notes.** The app list returns `thumbnail_url` as a presigned GET URL of `thumbnail_path` (same 6 h TTL as the video `url`; a presign failure gives `null` and never hides the video). Deleting a video best-effort deletes its video and thumbnail objects; replacing / clearing the thumbnail best-effort deletes the old object. `support_video_view` keeps its own copy of the video name and has no foreign key.
+
 ### Objects used by code but absent from the root DDL file
 
 | Object | Shape (from code) | Evidence / note |

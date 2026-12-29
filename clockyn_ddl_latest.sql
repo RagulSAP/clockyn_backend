@@ -1452,8 +1452,12 @@ CREATE TABLE IF NOT EXISTS clockyn_dev.support_video (
 	s3_path varchar(500) NOT NULL,
 	status int2 DEFAULT 1 NOT NULL,   -- 1 = active (shown in the app), 0 = inactive (hidden)
 	created_at timestamptz DEFAULT now() NOT NULL,
+	duration_seconds int4 NULL,       -- length in seconds (NULL = unknown); migration 047
+	thumbnail_path varchar(300) NULL, -- S3 key of the poster image, below guide_videos/thumbs/ (NULL = none)
+	description varchar(300) NULL,    -- short text shown under the title in the app (NULL = none)
 	CONSTRAINT support_video_pkey PRIMARY KEY (id),
-	CONSTRAINT support_video_status_check CHECK (status IN (0, 1))
+	CONSTRAINT support_video_status_check CHECK (status IN (0, 1)),
+	CONSTRAINT support_video_duration_check CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400)
 );
 
 -- ─── CREATE: support_video_view (one row each time a user opens a Video Hub video; run once on existing databases) ──
@@ -1974,3 +1978,12 @@ CREATE TABLE IF NOT EXISTS clockyn_dev.meta_event_log (
 );
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_due ON clockyn_dev.meta_event_log USING btree (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_dev.meta_event_log USING btree (created_at DESC);
+
+-- ─── ALTER: Video Hub details on support_video: duration, thumbnail, description (migration 047; run once on existing databases) ──────────
+-- The CREATE TABLE support_video above already has these three columns (and the duration check) for a fresh install, so there this block does
+-- nothing. On an existing database it adds them. All three are NULLable, so every existing video stays valid (no length, no picture, no text).
+-- Safe to run BEFORE the new backend is deployed (the old backend ignores the extra columns) and safe to run twice. Deploy the new backend
+-- only AFTER this has run: it selects the new columns.
+ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS duration_seconds int4 NULL CONSTRAINT support_video_duration_check CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400);
+ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS thumbnail_path varchar(300) NULL;
+ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS description varchar(300) NULL;

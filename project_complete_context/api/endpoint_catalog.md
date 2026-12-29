@@ -449,6 +449,8 @@ Columns: `#` sequential id; Params: `*` = required, types omitted (see the domai
 | 190 | GET | `/support/requests/all` | `support_all_requests_route` | router/support.py:89 | - | - | NONE |  |
 | 191 | GET | `/support/requests/{org_id}` | `support_requests_route` | router/support.py:97 | path `org_id`* | - | SELF | id: org_id |
 
+Video Hub (guide videos; not in the generated table above): app `GET /support/videos` returns, for every status 1 video, `{id, name, url, duration_seconds, thumbnail_url, description, created_at}` (the last four may be `null`; migration 047). Operator routes (`router/gen_dashboard.py`; read = any operator, write = super admin): `GET /support-videos` (every video with `view_count`, `thumbnail_path`, `thumbnail_url`), `POST /support-videos/upload-url` (body `{filename, content_type, kind?}`, `kind` = `video` default or `thumbnail`; a thumbnail accepts image/jpeg, image/png, image/webp and gets a key below `guide_videos/thumbs/`), `POST /support-videos` (body `{video_name, s3_path, duration_seconds?, thumbnail_path?, description?}`), `PUT /support-videos/{video_id}` (any of `video_name`, `status`, `duration_seconds`, `thumbnail_path`, `description`; only the sent fields change, `null` / `""` clears description and thumbnail_path), `DELETE /support-videos/{video_id}` (also removes the video and thumbnail objects from S3, best effort), `GET /support-video-views`.
+
 ### 4.15 salary_and_payslips  ([domain doc](../domains/salary_and_payslips.md)) - 13 decorators
 
 | # | Method | Full path | Handler | File:line | Params | response_model | Guard | Notes |
