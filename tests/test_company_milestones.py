@@ -251,8 +251,5 @@ def test_a_failure_in_the_milestone_code_never_breaks_the_punch(db, milestones):
     assert punch()["first_punch_in"] is True                                # nothing was recorded, so the next punch-in can still claim it
 
 
-# -- account deletion ---------------------------------------------------------------------------------------------------
-def test_account_deletion_clears_the_company_milestones():
-    cur = Cursor(World())
-    dl.anonymise_user_row(cur, "org1", datetime(2026, 12, 1))
-    assert ("DELETE FROM company_milestone WHERE org_id = %s", ("org1",)) in cur.sql
+# Account deletion clears the flags per company id: tests/test_data_lifecycle.py::test_anonymise_account_statements (statements) and
+# tests/test_company_milestones_pg.py::test_the_milestones_go_with_the_account_deletion_and_only_that_companys (real tables).

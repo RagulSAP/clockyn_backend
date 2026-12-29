@@ -4,7 +4,7 @@ from core_functions.operator_auth import require_operator
 from core_functions.owner_guard import require_owner
 from utils import rate_limit
 from utils.uploads import read_upload
-from core_functions.company_functions import add_company, get_company_details, get_user_companies, delete_company, update_company, delete_user_account, request_account_deletion, get_deletion_requests, AddCompanyRequest
+from core_functions.company_functions import add_company, get_company_details, get_user_companies, delete_company, update_company, delete_user_account, request_account_deletion, get_deletion_requests, process_deletion_request, AddCompanyRequest
 from core_functions.suggest_feature_functions import submit_suggest_feature, get_suggestions, reply_to_suggestion, get_my_suggestions, get_suggestions_with_reply_count
 from ml.s3 import save_org_logo
 
@@ -55,6 +55,13 @@ async def request_deletion_route(user_id: str):
 @router.get("/deletion-requests", dependencies=[Depends(require_operator)])
 async def deletion_requests_route():
     return await get_deletion_requests()
+
+
+@router.delete("/deletion-requests/{user_id}", dependencies=[Depends(require_operator)])
+async def process_deletion_request_route(user_id: str):
+    # Console > Account deletion. An OPERATOR route: the app route /company/delete-account/{user_id} only accepts the owner's own token, so the
+    # Console's operator token was refused there (401) and the Console signed the operator out. Only an account with a pending request is deleted.
+    return await process_deletion_request(user_id)
 
 
 class SuggestFeatureRequest(BaseModel):

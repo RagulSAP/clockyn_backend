@@ -1607,8 +1607,8 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 #### `company_milestone`
 
 **Purpose.** Once-per-company flags for the mobile app's Meta events (migration 048). The app fires `CompanyActivated` / `FirstPunchIn` only when the server says "first": `POST /addstaff/` answers `company_activated: true` and `POST /face/punch` (punch-in) answers `first_punch_in: true` only on the call that inserted the row (`core_functions/company_milestones.py`, `INSERT ... ON CONFLICT (org_id, milestone) DO NOTHING`, `cursor.rowcount == 1`). Reinstalls, re-logins, duplicate / concurrent calls and delete + re-add of staff never produce a second "first".  
-**Columns.** `org_id varchar(36) NOT NULL` (the company owner's `users.user_id`, the id the app calls `org_id`), `milestone varchar(40) NOT NULL` (`company_activated` | `first_punch_in`, CHECK), `reached_at timestamptz NOT NULL` default `now()`.  
-**Keys / indexes.** PK `(org_id, milestone)`; FK `company_milestone_org_fkey` -> `users(user_id)` ON DELETE CASCADE (like `meta_identity`).  
+**Columns.** `org_id varchar(36) NOT NULL` (the company id, `org_info.org_id`: the id the app sends as `org_id` and the value of `users.parent_id` for its staff; NOT the owner's `users.user_id`), `milestone varchar(40) NOT NULL` (`company_activated` | `first_punch_in`, CHECK), `reached_at timestamptz NOT NULL` default `now()`.  
+**Keys / indexes.** PK `(org_id, milestone)`. No foreign key: `org_info.org_id` is not unique and is not a user id (migration 049 drops the key that 048 first had by mistake). The rows are deleted by the account deletion (`data_lifecycle.anonymise_account`, per organisation of the owner).  
 **Notes.** `company_activated` is claimed when the active staff count (roles 2 and 3, status 1; the same count as the plan's staff limit) is `>= ACTIVATION_STAFF_THRESHOLD` (env, default 3) after a staff add. Best-effort: a failure in the milestone code is logged and never breaks staff creation or a punch. Deleted by `data_lifecycle.anonymise_user_row` (account deletion). No personal data.
 
 #### `support_video`

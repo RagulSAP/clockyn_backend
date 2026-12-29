@@ -278,7 +278,8 @@ def test_real_routers_refuse_without_a_credential_when_enforced(monkeypatch):
                              ("GET", "/plans/all", {}), ("POST", "/plans/coupons", {"json": {"coupon_name": "A", "discount": 5}}),
                              ("PUT", "/plans/9", {"json": {"plan_name": "p", "plan_amount": 1, "plan_month": 1}}),
                              ("DELETE", "/plans/9", {}),
-                             ("GET", "/company/deletion-requests", {}), ("GET", "/company/suggest-feature", {}),
+                             ("GET", "/company/deletion-requests", {}), ("DELETE", "/company/deletion-requests/u1", {}),
+                             ("GET", "/company/suggest-feature", {}),
                              ("GET", "/company/suggest-feature/with-replies", {}),
                              ("POST", "/company/suggest-feature/4/reply", {"json": {"reply_text": "x"}})):
         r = c.request(method, path, **kw)

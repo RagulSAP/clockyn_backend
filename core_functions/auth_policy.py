@@ -105,6 +105,7 @@ OPERATOR_RULES: Tuple[Tuple[object, str], ...] = (
     (("PUT", "DELETE"), "/plans/{}"),
     # suggestion / invoice administration lists
     (("GET",), "/company/deletion-requests"),
+    (("DELETE",), "/company/deletion-requests/{}"),   # Console > Account deletion: the operator processes a pending request (the owner-only /company/delete-account/{} is an app route)
     (("GET",), "/company/suggest-feature"),
     (("GET",), "/company/suggest-feature/with-replies"),
     (("POST",), "/company/suggest-feature/{}/reply"),

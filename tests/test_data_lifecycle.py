@@ -223,9 +223,8 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
     out = dl.purge_deleted_staff(cur, days=30, dry_run=False, now=NOW)
 
     assert out["purged"] == [{"user_id": "u2", "action": "anonymise"}] and out["anonymise"] == 1 and out["delete"] == 0
-    # (the Meta install identity and the company's once-only milestone flags go too)
-    ran = [sql for sql in deletes(cur) if sql not in ("DELETE FROM meta_identity WHERE user_id = %s",
-                                                      "DELETE FROM company_milestone WHERE org_id = %s")]
+    # (the Meta install identity goes too)
+    ran = [sql for sql in deletes(cur) if sql not in ("DELETE FROM meta_identity WHERE user_id = %s",)]
     assert ran == [sql for kind, sql in dl.STAFF_STEPS if kind == dl.PRIVATE]          # only the private steps
     assert "DELETE FROM users WHERE user_id = %s" not in ran
     assert not cur.find("DELETE FROM attendance") and not cur.find("DELETE FROM payroll")
@@ -241,7 +240,7 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
                    "auth_epoch = COALESCE(auth_epoch, 0) + 1", "install_source = NULL"):
         assert needle in anon_sql
     assert "role_id" not in anon_sql and "parent_id" not in anon_sql and "emp_id" not in anon_sql   # references stay
-    assert cur.find("DELETE FROM company_milestone WHERE org_id = %s")[0][1] == ("u2",)
+    assert not cur.find("company_milestone")                                           # a staff row never touches the company's flags
     assert ("commit",) in events and s3 == [("u2", ["https://b/f.jpg"])]
 
 
@@ -309,6 +308,8 @@ def test_anonymise_account_statements(s3):
     # org + leads + company rows are blanked in place
     org_update = cur.find("UPDATE org_info SET org_name")
     assert [p[-1] for _s, p in org_update] == ["orgA", "orgB"] and all(p[0] == dl.ANON_ORG_NAME for _s, p in org_update)
+    # the once-only milestone flags are keyed by the company id (org_info.org_id): one delete per organisation of the owner
+    assert [p for _s, p in cur.find("DELETE FROM company_milestone WHERE org_id = %s")] == [("orgA",), ("orgB",)]
     assert "org_address = ''" in org_update[0][0] and "org_gst = NULL" in org_update[0][0]
     leads = cur.find("UPDATE leads_info SET")
     assert [p[-1] for _s, p in leads] == ["orgA", "orgB"] and "mobile_number = NULL" in leads[0][0]

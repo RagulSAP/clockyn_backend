@@ -4,10 +4,13 @@ from datetime import datetime
 from utils.timezone import get_utc_now, IST
 from pydantic import BaseModel
 from typing import List, Optional
+import logging
 import os
 import uuid
 from psycopg2.extras import RealDictCursor
 from core_functions import data_lifecycle
+
+logger = logging.getLogger(__name__)   # was missing: the error paths below called logger.exception and raised NameError instead of a 500
 
 
 class AddCompanyRequest(BaseModel):
@@ -433,6 +436,27 @@ async def get_deletion_requests():
     finally:
         cursor.close()
         return_connection(conn)
+
+
+async def process_deletion_request(user_id: str):
+    """Console > Account deletion: the operator deletes the account of an owner who asked for it (`POST /company/request-deletion/{user_id}`).
+    Only an account with a PENDING request can be processed here (this operator route cannot be used to delete any other account), and the
+    deletion itself is `delete_user_account`: the owner's and every staff member's rows go (or are anonymised), so their app tokens stop
+    working and every signed-in device, the staff's included, is signed out on its next request. The request row is marked `deleted`."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cursor.execute("SELECT 1 AS ok FROM account_deletion_requests WHERE user_id = %s AND status = 'pending' LIMIT 1", (user_id,))
+        pending = cursor.fetchone()
+    except Exception:
+        logger.exception("Unexpected server error")
+        raise HTTPException(status_code=500, detail="Internal server error")
+    finally:
+        cursor.close()
+        return_connection(conn)
+    if not pending:
+        raise HTTPException(status_code=404, detail="No pending deletion request for this account")
+    return await delete_user_account(user_id)
 
 
 def account_delete_anonymises() -> bool:

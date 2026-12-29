@@ -1,6 +1,10 @@
 """Once-per-company milestones against a REAL PostgreSQL: migration 048 (twice), the table's constraints, the ON CONFLICT claim that is
 once-only across two connections (and under concurrency), the real active-staff count, the best-effort helpers with real connections, the
-cascade on the owner.
+the deletion with the account.
+
+The company id here is what the app really sends and the database really holds in users.parent_id: org_info.org_id, which is NOT the owner's
+users.user_id (see make_company). An earlier version of these tests used the owner's user id as the company id and so missed that a foreign key
+to users(user_id) refused every real write.
 
 These tests SKIP cleanly unless a test database is configured EXPLICITLY with TEST_PG_HOST, TEST_PG_USER and TEST_PG_DBNAME (and optionally
 TEST_PG_PORT / TEST_PG_PASSWORD) in the environment; they never fall back to the DB_* application settings. Everything happens in a temporary
@@ -79,6 +83,17 @@ def make_user(schema, role_id, parent_id=None, manager_id=None, status=1):
     return uid
 
 
+def make_company(schema):
+    """A company as registration creates it: an org id (org_info.org_id) that is NOT any user's user_id, an org_info row, and an owner whose
+    users.org_id is that org id. Returns the org id: what add_staff and the face punch receive, and what staff rows hold in parent_id."""
+    _seq[0] += 1
+    org = "org-%d-%s" % (_seq[0], os.urandom(3).hex())
+    owner = make_user(schema, 1)
+    sql(schema, "UPDATE users SET org_id = %s WHERE user_id = %s", (org, owner))
+    sql(schema, "INSERT INTO org_info (org_id, org_name, org_address, org_latitude, org_longitude, parent_id) VALUES (%s, 'Acme', 'x', 0, 0, %s)", (org, owner))
+    return org
+
+
 def milestones(schema, org):
     return [r["milestone"] for r in sql(schema, "SELECT milestone FROM company_milestone WHERE org_id = %s ORDER BY milestone", (org,), fetch=True)]
 
@@ -98,9 +113,7 @@ def test_the_migration_runs_twice_on_the_baseline_and_alone_on_a_minimal_schema(
     admin = _connect()
     name = pg_scratch.create_scratch_schema(admin)
     try:
-        admin.cursor().execute(f'CREATE TABLE "{name}".users (user_id varchar(36) NOT NULL)')
-        admin.cursor().execute(f'CREATE UNIQUE INDEX ON "{name}".users (user_id)')
-        admin.cursor().execute(f'SET search_path TO "{name}"')
+        admin.cursor().execute(f'SET search_path TO "{name}"')          # an empty schema: the migration needs nothing else
         admin.cursor().execute(migration)
         cur = admin.cursor()
         cur.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema = %s AND table_name = 'company_milestone'", (name,))
@@ -110,16 +123,48 @@ def test_the_migration_runs_twice_on_the_baseline_and_alone_on_a_minimal_schema(
         admin.close()
 
 
-def test_the_milestone_name_is_checked_and_the_company_must_exist(schema):
-    owner = make_user(schema, 1)
+def test_the_milestone_name_is_checked_and_there_is_no_foreign_key_to_users(schema):
+    org = make_company(schema)
     with pytest.raises(psycopg2.errors.CheckViolation):
-        sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES (%s, 'anything_else')", (owner,))
-    with pytest.raises(psycopg2.errors.ForeignKeyViolation):
-        sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES ('no-such-company', 'first_punch_in')")
+        sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES (%s, 'anything_else')", (org,))
+    sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES (%s, 'first_punch_in')", (org,))   # a company id that is no user id: accepted
+    fks = sql(schema, "SELECT conname FROM pg_constraint WHERE contype = 'f' AND conrelid = 'company_milestone'::regclass", fetch=True)
+    assert fks == []
+
+
+def test_migration_049_removes_the_wrong_foreign_key_that_048_first_had_and_keeps_the_rows(schema):
+    repair = (ROOT / "migrations" / "049_company_milestone_drop_org_fk.sql").read_text(encoding="utf-8")
+    admin = _connect()
+    name = pg_scratch.create_scratch_schema(admin)
+    try:
+        cur = admin.cursor()
+        cur.execute(f'SET search_path TO "{name}"')
+        cur.execute("CREATE TABLE users (user_id varchar(36) NOT NULL)")
+        cur.execute("CREATE UNIQUE INDEX ON users (user_id)")
+        cur.execute("CREATE TABLE company_milestone (org_id varchar(36) NOT NULL, milestone varchar(40) NOT NULL, "
+                    "reached_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (org_id, milestone), "
+                    "CONSTRAINT company_milestone_org_fkey FOREIGN KEY (org_id) REFERENCES users(user_id) ON DELETE CASCADE)")   # 048 as first published
+        cur.execute("INSERT INTO users VALUES ('owner1')")
+        cur.execute("INSERT INTO company_milestone (org_id, milestone) VALUES ('owner1', 'first_punch_in')")
+        admin.commit()
+        with pytest.raises(psycopg2.errors.ForeignKeyViolation):                        # the bug: a real company id was refused
+            cur.execute("INSERT INTO company_milestone (org_id, milestone) VALUES ('org-real', 'first_punch_in')")
+        admin.rollback()
+        cur = admin.cursor()
+        cur.execute(f'SET search_path TO "{name}"')
+        cur.execute(repair)
+        cur.execute(repair)                                                              # idempotent
+        cur.execute("INSERT INTO company_milestone (org_id, milestone) VALUES ('org-real', 'first_punch_in')")
+        cur.execute("SELECT count(*) FROM company_milestone")
+        assert cur.fetchone()[0] == 2                                                    # the existing row is untouched
+        admin.commit()
+    finally:
+        pg_scratch.drop_scratch_schema(admin, name)
+        admin.close()
 
 
 def test_the_claim_is_true_once_across_two_connections(schema):
-    owner = make_user(schema, 1)
+    owner = make_company(schema)
     a, b = _connect(schema), _connect(schema)
     try:
         ca, cb = a.cursor(cursor_factory=RealDictCursor), b.cursor(cursor_factory=RealDictCursor)
@@ -138,7 +183,7 @@ def test_the_claim_is_true_once_across_two_connections(schema):
 
 
 def test_concurrent_claims_have_exactly_one_winner(schema):
-    owner = make_user(schema, 1)
+    owner = make_company(schema)
     results, barrier = [], threading.Barrier(8)
 
     def worker():
@@ -159,14 +204,14 @@ def test_concurrent_claims_have_exactly_one_winner(schema):
 
 
 def test_the_active_staff_count_matches_the_plan_limit_definition(schema):
-    owner = make_user(schema, 1)
+    owner = make_company(schema)
     mgr = make_user(schema, 2, parent_id=owner)
     make_user(schema, 3, parent_id=owner)
     make_user(schema, 3, parent_id=owner, manager_id=mgr)
     make_user(schema, 3, parent_id=mgr, manager_id=mgr)          # created under a manager by the old code path: still counted once
     make_user(schema, 3, parent_id=owner, status=0)              # inactive: not counted
     make_user(schema, 3, parent_id=owner, status=2)              # deleted: not counted
-    other = make_user(schema, 1)
+    other = make_company(schema)
     make_user(schema, 3, parent_id=other)                        # another company
     conn = _connect(schema)
     try:
@@ -177,7 +222,7 @@ def test_the_active_staff_count_matches_the_plan_limit_definition(schema):
 
 def test_company_activated_and_first_punch_in_are_reported_once_with_real_connections(schema, monkeypatch):
     monkeypatch.setattr(cm, "ACTIVATION_STAFF_THRESHOLD", 3)
-    owner = make_user(schema, 1)
+    owner = make_company(schema)
     conn = _connect(schema)
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -202,20 +247,35 @@ def test_company_activated_and_first_punch_in_are_reported_once_with_real_connec
     assert milestones(schema, owner) == ["company_activated", "first_punch_in"]
 
 
-def test_a_database_error_in_the_helpers_is_swallowed_and_the_connection_stays_usable(schema):
+def test_a_database_error_in_the_helpers_is_swallowed_and_the_connection_stays_usable():
+    admin = _connect()
+    name = pg_scratch.create_scratch_schema(admin)                                  # a schema with no tables at all: every statement fails
+    try:
+        conn = _connect(name)
+        try:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            assert cm.record_punch_in(conn, cur, "org-x") is False                  # logged, rolled back, False
+            assert cm.record_staff_added(conn, cur, "org-x") == (None, False)
+            cur.execute("SELECT 1 AS one")                                          # not left in an aborted transaction
+            assert cur.fetchone()["one"] == 1
+        finally:
+            conn.close()
+    finally:
+        pg_scratch.drop_scratch_schema(admin, name)
+        admin.close()
+
+
+def test_the_milestones_go_with_the_account_deletion_and_only_that_companys(schema):
+    from core_functions import data_lifecycle as dl
+    org, other = make_company(schema), make_company(schema)
+    owner = sql(schema, "SELECT parent_id FROM org_info WHERE org_id = %s", (org,), fetch=True)[0]["parent_id"]
+    for o in (org, other):
+        sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES (%s, 'first_punch_in'), (%s, 'company_activated')", (o, o))
     conn = _connect(schema)
     try:
-        cur = conn.cursor(cursor_factory=RealDictCursor)
-        assert cm.record_punch_in(conn, cur, "no-such-company") is False            # FK violation: logged, rolled back, False
-        assert cm.record_staff_added(conn, cur, "no-such-company") == (0, False)
-        cur.execute("SELECT 1 AS one")                                              # not left in an aborted transaction
-        assert cur.fetchone()["one"] == 1
+        dl.anonymise_account(conn.cursor(cursor_factory=RealDictCursor), owner)    # the real deletion, on the real tables
+        conn.commit()
     finally:
         conn.close()
-
-
-def test_the_milestones_go_with_the_owner(schema):
-    owner = make_user(schema, 1)
-    sql(schema, "INSERT INTO company_milestone (org_id, milestone) VALUES (%s, 'first_punch_in')", (owner,))
-    sql(schema, "DELETE FROM users WHERE user_id = %s", (owner,))
-    assert milestones(schema, owner) == []
+    assert milestones(schema, org) == []
+    assert milestones(schema, other) == ["company_activated", "first_punch_in"]     # another company is untouched
