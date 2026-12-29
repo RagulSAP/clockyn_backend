@@ -140,6 +140,7 @@ async def handle_razorpay_webhook(raw_body: bytes, signature: str, header_event_
 
     if activation and activation.get("state") == payments.ACTIVATED:
         payments.send_invoice_for_result(activation)
+        payments.track_purchase_for_result(activation, razorpay_order_id)
     return {"success": True}
 
 

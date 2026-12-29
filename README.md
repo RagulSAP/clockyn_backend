@@ -66,6 +66,7 @@ clockyn-backend/
 │   ├── support.py          # /support/videos, /support/faqs (Video Hub and FAQ of the app's Support tab)
 │   ├── app_versions.py     # /app-versions: release history for the update prompt (list; add / edit a version, Console > App versions, operator)
 │   ├── attribution.py      # /attribution/install (where a company came from: Meta / Google ad or organic), /attribution/reports/ad-attribution and /reports/daily (operator, Console > Growth), /attribution/meta (stub for old app builds)
+│   ├── meta_identity.py    # POST /attribution/meta-identity (the app's install id for the Meta Conversions API Purchase)
 │   ├── version.py          # /version
 │   └── ws_badge.py         # /ws/badge WebSocket
 │
@@ -114,7 +115,7 @@ clockyn-backend/
 │   └── models/
 │       └── modelrgb.onnx   # Anti-spoof ONNX model
 │
-├── services/               # push_service.py (FCM), realtime.py (WebSocket fan-out)
+├── services/               # push_service.py (FCM), realtime.py (WebSocket fan-out), meta_capi.py (Meta Conversions API: the paid-plan Purchase)
 │
 ├── utils/
 │   ├── db_function.py      # (alias)
@@ -459,6 +460,12 @@ sequenceDiagram
 | `BROADCAST_SCHEDULER` | `0`/`false`/`off` stops this instance from running the marketing-broadcast scheduler (default on; pytest never starts it). Several instances may run it: a due broadcast is claimed atomically (`FOR UPDATE SKIP LOCKED`), so it is sent once. |
 | `BROADCAST_SCHEDULER_INTERVAL` | Seconds between scheduler ticks that send due broadcasts and resume stalled ones (default 30; values below 1 fall back to 30). |
 | `BROADCAST_MAX_LATE_HOURS` | A scheduled broadcast that is still unsent this many hours after `scheduled_at` is marked `missed` instead of being sent (default 6). |
+| `META_PIXEL_ID`, `META_ACCESS_TOKEN` | Meta Conversions API for app events: `META_PIXEL_ID` is the dataset id the app is linked to in Events Manager and `META_ACCESS_TOKEN` is a system-user access token of that dataset, a **secret** (never commit it; it is sent only in the request body to Meta and scrubbed from logs). Both set = enabled; otherwise every paid order is still written to `meta_event_log` with status `skipped` (`last_error = meta_not_configured`) and nothing is sent, never an error. When enabled, `services/meta_capi.py` sends the paid-plan **Purchase** to Meta from the server after a plan is activated (client verify call or Razorpay webhook), so the phone app must not send Purchase itself; the value is the amount without GST (`gen_invoices.base_amount`), currency INR. Needs migration 046 (`meta_identity`, `meta_event_log`) and the app calling `POST /attribution/meta-identity` after login. |
+| `META_CAPI_TEST_EVENT_CODE` | Optional test code from Events Manager > Test Events; added to every request as `test_event_code` so the events appear in the Test Events tab. Such events are still real events for Meta: remove the code for production. |
+| `META_CAPI_SEND_PII` | `1`/`true`/`yes`/`on` also sends the SHA-256 of the buyer's e-mail and phone (digits with the 91 country code) for better matching (default `0`: never sent; only the install id and a hashed user id are). A privacy decision: update the privacy policy before turning it on. |
+| `META_GRAPH_VERSION` | Graph API version used for the Conversions API call (default `v27.0`, the version in Meta's current docs; must look like `v27.0`). |
+| `META_CAPI_SCHEDULER` | `0`/`false`/`off` stops this instance from running the Meta retry tick (default on; pytest never starts it). Several instances may run it: a due event is claimed atomically (`FOR UPDATE SKIP LOCKED` plus a lease), and Meta de-duplicates by `event_id`. |
+| `META_CAPI_RETRY_INTERVAL` | Seconds between retry ticks that re-send due Meta events (backoff 1, 2, 4 ... minutes up to 6 h, 10 attempts) and record activated orders whose hook never ran (default 60; values below 1 fall back to 60). |
 | `SIGNED_URL_TTL_SECONDS` | Lifetime of the signed invoice download links (`/invoice/history` `download_url`, default 900, 60..86400); signed with `AUTH_TOKEN_SECRET`. |
 | `RATE_LIMIT_ENABLED` | `0`/`false`/`off` switches every rate limit off (default on). Limits are in memory and PER INSTANCE (N instances = N times the limit; a restart resets them). |
 | `RATE_LIMIT_<RULE>` | `<count>/<window_seconds>` or `off`. Rules and defaults: `SUGGESTION_CREATE` 10/3600 (per user), `VIDEO_VIEW` 120/3600 (per user), `LIVE_CHAT_SEND` 30/60 (per user), `AUTH_CHECK` 30/60, `AUTH_LOGIN` 30/60, `OTP_GENERATE` 20/3600, `DEVICE_CHANGE_SUBMIT` 10/3600, `REFERRAL_VALIDATE` 20/60 (all per IP), `OPERATOR_FAIL` 20/60 (failed operator credentials per IP). 429 + `Retry-After`. |

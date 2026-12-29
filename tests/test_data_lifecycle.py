@@ -223,7 +223,7 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
     out = dl.purge_deleted_staff(cur, days=30, dry_run=False, now=NOW)
 
     assert out["purged"] == [{"user_id": "u2", "action": "anonymise"}] and out["anonymise"] == 1 and out["delete"] == 0
-    ran = deletes(cur)
+    ran = [sql for sql in deletes(cur) if sql != "DELETE FROM meta_identity WHERE user_id = %s"]     # (the Meta install identity goes too)
     assert ran == [sql for kind, sql in dl.STAFF_STEPS if kind == dl.PRIVATE]          # only the private steps
     assert "DELETE FROM users WHERE user_id = %s" not in ran
     assert not cur.find("DELETE FROM attendance") and not cur.find("DELETE FROM payroll")

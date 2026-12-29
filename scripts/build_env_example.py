@@ -60,6 +60,9 @@ SECTIONS = [
         ("MSG91_WHATSAPP_TEMPLATE", "<approved template name>", False),
         ("FACE_BACKEND", "rekognition", False), ("REKOGNITION_REGION", "ap-south-1", False),
         ("REKOGNITION_COLLECTION_ID", "clockyn-faces", False), ("REKOGNITION_THRESHOLD", "90.0", False),
+        ("META_PIXEL_ID", "<meta dataset (pixel) id>", False), ("META_ACCESS_TOKEN", "<meta system-user access token (secret)>", False),
+        ("META_CAPI_TEST_EVENT_CODE", "<test code from Events Manager > Test Events; remove for production>", False),
+        ("META_CAPI_SEND_PII", "0", False),
     ]),
 ]
 # README defaults for the long tail (all optional). Anything not listed here is written as an empty commented line.

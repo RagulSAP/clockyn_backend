@@ -1590,6 +1590,20 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 **Keys / indexes.** PK `id`; `install_attribution_user_key UNIQUE (user_id)`; `idx_install_attribution_platform` (platform, campaign_id); `idx_install_attribution_created` (created_at DESC).  
 **Notes.** The API also fills `users.install_source` (`meta_ad`, `google_ad`, `other_ad`, `organic`) when it is still empty. Android only: an iPhone gives the app no install referrer.
 
+#### `meta_identity`
+
+**Purpose.** The install identity of a logged-in user for the Meta Conversions API (migration 046): the app reports it after login / registration through `POST /attribution/meta-identity` (upsert by `user_id`). `services/meta_capi.py` sends it with the server-side Purchase (`user_data.anon_id`, `app_data.extinfo`, `advertiser_tracking_enabled`).  
+**Columns.** `user_id varchar(36)` (PK), `anon_id varchar(64) NOT NULL` (the app's install id, sent unhashed), `platform varchar(10) NOT NULL` (ios | android, CHECK), `app_version`, `os_version`, `device_model`, `locale`, `timezone`, `tracking_enabled boolean NOT NULL DEFAULT false` (iOS ATT answer / Android ad-tracking permission), `created_at`, `updated_at timestamptz`.  
+**Keys / indexes.** PK `user_id`; FK `meta_identity_user_fkey` -> `users(user_id)` ON DELETE CASCADE (a hard delete of the user removes the row).  
+**Notes.** Deleted by `data_lifecycle.anonymise_user_row` (account deletion).
+
+#### `meta_event_log`
+
+**Purpose.** One row per event the server sends to Meta (today only `Purchase`), written after a paid order is ACTIVATED by either the client verify call or the Razorpay webhook (`gen_payment_functions.track_purchase_for_result` -> `services/meta_capi.py`). `event_key` is unique (`purchase:<gen_orders.id>`) and is also the Meta `event_id`, so an order is sent once and Meta de-duplicates a re-send.  
+**Columns.** `id bigserial` (PK), `event_key varchar(100) NOT NULL` (UNIQUE), `event_name varchar(50) NOT NULL`, `order_id int4` (`gen_orders.id`), `user_id varchar(36)`, `org_id varchar(36)`, `value numeric(12,2)` (amount WITHOUT GST: `gen_invoices.base_amount`, else `gen_orders.base_amount`), `currency char(3)` default `INR`, `status varchar(10) NOT NULL` (pending | sent | failed | skipped, CHECK) default `pending`, `attempts int4 NOT NULL` default 0, `next_attempt_at timestamptz`, `last_error text`, `fbtrace_id varchar(100)`, `created_at`, `sent_at timestamptz`.  
+**Keys / indexes.** PK `id`; `meta_event_log_event_key_key UNIQUE (event_key)`; `idx_meta_event_log_due` (status, next_attempt_at); `idx_meta_event_log_created` (created_at DESC). No foreign keys (billing records outlive an account).  
+**Notes.** `failed` with `next_attempt_at` set = a retry is due (backoff 1, 2, 4 ... minutes up to 6 h, 10 attempts); `failed` with `next_attempt_at` NULL = gave up. `skipped` = not sent on purpose, `last_error` says why: `meta_not_configured`, `no_meta_identity`, `zero_value`, `account_deleted`. Account deletion sets `user_id` / `org_id` to NULL and cancels unsent rows. The retry tick (`META_CAPI_SCHEDULER`) re-sends due rows and records activated orders that have no row.
+
 ### Objects used by code but absent from the root DDL file
 
 | Object | Shape (from code) | Evidence / note |

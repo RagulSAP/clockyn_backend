@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 import uvicorn
-from router import add_staff, auth, home, branch, company, salary, leads, manager, shift, employee, incentive, face_attendance, emp_expenses, requests, staff_location, chat, announcement, report, department, gen_orders, gen_payments, gen_plans, gen_webhook, advance, profile_photo, holiday, gen_dashboard, version, ws_badge, support, attribution, live_chat, gen_live_chat, analytics, referral, broadcast, gen_broadcast, app_versions
+from router import add_staff, auth, home, branch, company, salary, leads, manager, shift, employee, incentive, face_attendance, emp_expenses, requests, staff_location, chat, announcement, report, department, gen_orders, gen_payments, gen_plans, gen_webhook, advance, profile_photo, holiday, gen_dashboard, version, ws_badge, support, attribution, live_chat, gen_live_chat, analytics, referral, broadcast, gen_broadcast, app_versions, meta_identity
 from utils import email
 from utils import branding
 from router import wages
@@ -98,6 +98,7 @@ app.include_router(gen_live_chat.router)
 app.include_router(broadcast.router)
 app.include_router(gen_broadcast.router)
 app.include_router(attribution.router)
+app.include_router(meta_identity.router)
 app.include_router(app_versions.router)
 app.include_router(analytics.router)
 app.include_router(attendance_rule.router)
@@ -197,6 +198,27 @@ async def _stop_broadcast_scheduler():
     try:
         from core_functions import broadcast_functions
         await broadcast_functions.stop_scheduler()
+    except Exception:
+        pass
+
+
+@app.on_event("startup")
+async def _start_meta_capi_scheduler():
+    """Meta Conversions API: a background task re-sends the Purchase events that are due (services/meta_capi.py). META_CAPI_SCHEDULER=0
+    switches it off; it never starts under pytest and starts once per process. Never fatal."""
+    try:
+        from services import meta_capi
+        meta_capi.start_scheduler()
+    except Exception:
+        import logging
+        logging.getLogger("meta_capi").exception("meta_capi: the scheduler could not be started")
+
+
+@app.on_event("shutdown")
+async def _stop_meta_capi_scheduler():
+    try:
+        from services import meta_capi
+        await meta_capi.stop_scheduler()
     except Exception:
         pass
 

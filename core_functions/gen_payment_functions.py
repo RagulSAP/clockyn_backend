@@ -407,6 +407,18 @@ def send_invoice_for_result(result: dict) -> None:
         logger.exception("Failed to dispatch invoice email")
 
 
+def track_purchase_for_result(result: dict, razorpay_order_id: str) -> None:
+    """Meta Conversions API: report the Purchase of a freshly ACTIVATED order (services/meta_capi.py). Runs after the commit, hands the work to a
+    background thread and returns at once; a failure is only logged, the payment response never waits for it and never fails because of it."""
+    try:
+        if (result or {}).get("state") != ACTIVATED:
+            return
+        from services import meta_capi
+        meta_capi.schedule_purchase(razorpay_order_id)
+    except Exception:
+        logger.exception("Meta Purchase tracking could not be started for order %s", razorpay_order_id)
+
+
 async def verify_payment_process(user_id: str, razorpay_order_id: str, razorpay_payment_id: str, razorpay_signature: str, override_email: str = None):
     conn = None
     cursor = None
@@ -443,6 +455,7 @@ async def verify_payment_process(user_id: str, razorpay_order_id: str, razorpay_
             raise HTTPException(status_code=409, detail="This payment is under review. Please contact support.")
 
         send_invoice_for_result(result)
+        track_purchase_for_result(result, razorpay_order_id)
 
         valid_till = result.get("valid_till")
         body = {

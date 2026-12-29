@@ -186,6 +186,13 @@ def anonymise_user_row(cursor, user_id: str, now: datetime) -> None:
     # the ad click id and the raw install-referrer string identify one person to the ad platform: drop them; the campaign / ad ids stay
     # (they are not personal) so the report still counts the company
     cursor.execute("UPDATE install_attribution SET click_id = NULL, referrer = NULL WHERE user_id = %s", (user_id,))
+    # Meta Conversions API: the install identity (install id, device facts) is deleted; the event log keeps the amount and the order but loses
+    # the link to the person, and an event that was not sent yet is cancelled (nothing about a deleted user may still go to Meta later)
+    cursor.execute("DELETE FROM meta_identity WHERE user_id = %s", (user_id,))
+    cursor.execute(
+        "UPDATE meta_event_log SET status = 'skipped', last_error = 'account_deleted', next_attempt_at = NULL "
+        "WHERE user_id = %s AND status IN ('pending', 'failed')", (user_id,))
+    cursor.execute("UPDATE meta_event_log SET user_id = NULL, org_id = NULL WHERE user_id = %s", (user_id,))
 
 
 def anonymise_staff_rows(cursor, user_id: str, now: datetime) -> List[str]:

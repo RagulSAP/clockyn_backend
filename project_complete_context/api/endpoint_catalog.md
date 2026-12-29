@@ -76,7 +76,8 @@ Guard counts over the 293 live (mounted, not shadowed) decorators: SELF=185, NON
 | 31 | ws_badge | router/ws_badge.py | `(none)` |
 | 32 | support | router/support.py | `(none)` |
 | 34 | app_versions | router/app_versions.py | `/app-versions` (Console, since 2026-12-24): `GET` (operator) current release per platform + history + store links, `POST` add a release for Android and/or iPhone (role_id 1), `PATCH /{id}` edit the current row (role_id 1) |
-| 33 | attribution | router/attribution.py | `/attribution`: since 2026-12-24 `POST /install` (where a company came from, app), `GET /reports/ad-attribution` and `GET /reports/daily` (operator), and the `POST /meta` stub for old app builds |
+| 33 | attribution | router/attribution.py | `/attribution`: since 2026-12-24 `POST /install` (where a company came from, app), `GET /reports/ad-attribution` (registered / trial / paying companies, revenue net of GST and collected, plan mix, retention; `date_mode` registration or payment), `GET /reports/daily`, `GET /reports/revenue-daily` and `GET /reports/meta-events` (health of the `meta_event_log` sends; zeros plus a note while the table is missing) (all operator, since 2026-12-28 for the last three and the extended first), and the `POST /meta` stub for old app builds |
+| 35 | meta_identity | router/meta_identity.py | `/attribution` (since 2026-12-28): `POST /meta-identity` (the app's install id for the Meta Conversions API Purchase; Bearer-token user) |
 
 ### 2.1 Duplicate routes (shadowed handlers)
 
@@ -206,6 +207,7 @@ Columns: `#` sequential id; Params: `*` = required, types omitted (see the domai
 | # | Method | Full path | Handler | File:line | Params | response_model | Guard | Notes |
 |---|---|---|---|---|---|---|---|---|
 | 11 | POST | `/attribution/meta` | `legacy_attribution` | router/attribution.py | body {user_id}; every other field of the old body is ignored | - | SELF | id: user_id. A stub since 2026-12-24: reads and writes nothing, always `{success: true}` (old app builds still call it) |
+| + | POST | `/attribution/meta-identity` | `save_meta_identity` | router/meta_identity.py | body `MetaIdentity` {anon_id* (1-64), platform* (ios/android), app_version, os_version, device_model, locale, timezone, tracking_enabled (default false)} | - | TOKEN | Added 2026-12-28 (not numbered above). The user is the Bearer-token user (`require_identity`; no id in the body). Upserts `meta_identity`; always `{success: true}`, a database error is only logged. Feeds the server-side Meta Purchase (`services/meta_capi.py`) |
 | 12 | POST | `/auth/upload-employee-profile/{user_id}` | `upload_employee_profile` | router/auth.py:353 | path `user_id`*; file `photo`* | - | SELF | anyone can overwrite any profile photo; id: user_id |
 | 13 | GET | `/auth/employee-profile/{user_id}` | `get_employee_profile` | router/auth.py:363 | path `user_id`* | - | SELF | id: user_id |
 | 14 | GET | `/employee/personal-details/{user_id}` | `get_employee_personal_details_endpoint` | router/employee.py:11 | path `user_id`* | EmployeePersonalDetails | SELF | PII by user id; id: user_id |

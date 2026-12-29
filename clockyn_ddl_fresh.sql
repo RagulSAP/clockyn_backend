@@ -1611,6 +1611,49 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.install_attribution (
 CREATE INDEX IF NOT EXISTS idx_install_attribution_platform ON clockyn_prod.install_attribution USING btree (platform, campaign_id);
 CREATE INDEX IF NOT EXISTS idx_install_attribution_created ON clockyn_prod.install_attribution USING btree (created_at DESC);
 
+-- ─── CREATE: Meta Conversions API (the server sends the paid-plan Purchase to Meta; migration 046) ───
+-- meta_identity: the install id and device facts the app reports after login (POST /attribution/meta-identity), one row per user, deleted
+-- with the user. meta_event_log: one row per event sent to Meta; event_key is unique and is also the Meta event_id (exactly once per order).
+-- Idempotent. See the comments at the top of migrations/046_meta_capi.sql and services/meta_capi.py.
+CREATE TABLE IF NOT EXISTS clockyn_prod.meta_identity (
+	user_id varchar(36) NOT NULL,
+	anon_id varchar(64) NOT NULL,                         -- the app's install id; sent to Meta as user_data.anon_id (never hashed)
+	platform varchar(10) NOT NULL,                        -- ios | android
+	app_version varchar(50) NULL,
+	os_version varchar(50) NULL,
+	device_model varchar(100) NULL,
+	locale varchar(20) NULL,
+	timezone varchar(64) NULL,
+	tracking_enabled boolean DEFAULT false NOT NULL,      -- iOS: the App Tracking Transparency answer; Android: ad tracking allowed
+	created_at timestamptz DEFAULT now() NOT NULL,
+	updated_at timestamptz DEFAULT now() NOT NULL,
+	CONSTRAINT meta_identity_pkey PRIMARY KEY (user_id),
+	CONSTRAINT meta_identity_platform_check CHECK (platform IN ('ios', 'android')),
+	CONSTRAINT meta_identity_user_fkey FOREIGN KEY (user_id) REFERENCES clockyn_prod.users(user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS clockyn_prod.meta_event_log (
+	id bigserial NOT NULL,
+	event_key varchar(100) NOT NULL,                      -- 'purchase:<gen_orders.id>'; also the Meta event_id
+	event_name varchar(50) NOT NULL,                      -- Purchase
+	order_id int4 NULL,                                   -- gen_orders.id
+	user_id varchar(36) NULL,                             -- NULL after the account was deleted
+	org_id varchar(36) NULL,
+	value numeric(12, 2) NULL,                            -- the amount WITHOUT GST (gen_invoices.base_amount)
+	currency char(3) DEFAULT 'INR' NULL,
+	status varchar(10) DEFAULT 'pending' NOT NULL,
+	attempts int4 DEFAULT 0 NOT NULL,
+	next_attempt_at timestamptz NULL,
+	last_error text NULL,
+	fbtrace_id varchar(100) NULL,
+	created_at timestamptz DEFAULT now() NULL,
+	sent_at timestamptz NULL,
+	CONSTRAINT meta_event_log_pkey PRIMARY KEY (id),
+	CONSTRAINT meta_event_log_event_key_key UNIQUE (event_key),
+	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))
+);
+CREATE INDEX IF NOT EXISTS idx_meta_event_log_due ON clockyn_prod.meta_event_log USING btree (status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_prod.meta_event_log USING btree (created_at DESC);
+
 -- ============================================================================
 -- 7. SEED DATA (idempotent: safe to re-run; "OWNER:" lines need real values)
 -- No secrets and no users are seeded. Not seeded on purpose (owner supplies,
