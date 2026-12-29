@@ -1658,6 +1658,19 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.meta_event_log (
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_due ON clockyn_prod.meta_event_log USING btree (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_prod.meta_event_log USING btree (created_at DESC);
 
+-- ─── CREATE: company_milestone, once-per-company flags for the app's Meta events (migration 048) ───────
+-- One row per (company, milestone): company_activated (active staff count first reached ACTIVATION_STAFF_THRESHOLD) and first_punch_in.
+-- Written with INSERT ... ON CONFLICT DO NOTHING; only the call that inserts the row tells the app "first" (POST /add-staff, POST /face/punch).
+-- org_id is the company owner's users.user_id. Idempotent, a new table: nothing existing is changed. See migrations/048_company_milestone.sql.
+CREATE TABLE IF NOT EXISTS clockyn_prod.company_milestone (
+	org_id varchar(36) NOT NULL,
+	milestone varchar(40) NOT NULL,
+	reached_at timestamptz DEFAULT now() NOT NULL,
+	CONSTRAINT company_milestone_pkey PRIMARY KEY (org_id, milestone),
+	CONSTRAINT company_milestone_milestone_check CHECK (milestone IN ('company_activated', 'first_punch_in')),
+	CONSTRAINT company_milestone_org_fkey FOREIGN KEY (org_id) REFERENCES clockyn_prod.users(user_id) ON DELETE CASCADE
+);
+
 -- ============================================================================
 -- 7. SEED DATA (idempotent: safe to re-run; "OWNER:" lines need real values)
 -- No secrets and no users are seeded. Not seeded on purpose (owner supplies,

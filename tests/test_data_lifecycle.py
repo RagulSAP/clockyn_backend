@@ -223,7 +223,9 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
     out = dl.purge_deleted_staff(cur, days=30, dry_run=False, now=NOW)
 
     assert out["purged"] == [{"user_id": "u2", "action": "anonymise"}] and out["anonymise"] == 1 and out["delete"] == 0
-    ran = [sql for sql in deletes(cur) if sql != "DELETE FROM meta_identity WHERE user_id = %s"]     # (the Meta install identity goes too)
+    # (the Meta install identity and the company's once-only milestone flags go too)
+    ran = [sql for sql in deletes(cur) if sql not in ("DELETE FROM meta_identity WHERE user_id = %s",
+                                                      "DELETE FROM company_milestone WHERE org_id = %s")]
     assert ran == [sql for kind, sql in dl.STAFF_STEPS if kind == dl.PRIVATE]          # only the private steps
     assert "DELETE FROM users WHERE user_id = %s" not in ran
     assert not cur.find("DELETE FROM attendance") and not cur.find("DELETE FROM payroll")
@@ -239,6 +241,7 @@ def test_staff_with_payroll_history_are_anonymised_not_deleted(s3):
                    "auth_epoch = COALESCE(auth_epoch, 0) + 1", "install_source = NULL"):
         assert needle in anon_sql
     assert "role_id" not in anon_sql and "parent_id" not in anon_sql and "emp_id" not in anon_sql   # references stay
+    assert cur.find("DELETE FROM company_milestone WHERE org_id = %s")[0][1] == ("u2",)
     assert ("commit",) in events and s3 == [("u2", ["https://b/f.jpg"])]
 
 

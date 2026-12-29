@@ -255,7 +255,7 @@ Columns: `#` sequential id; Params: `*` = required, types omitted (see the domai
 
 | # | Method | Full path | Handler | File:line | Params | response_model | Guard | Notes |
 |---|---|---|---|---|---|---|---|---|
-| 49 | POST | `/addstaff/` | `add_staff_route` | router/add_staff.py:15 | body `AddStaffRequest` {name*, emp_id*, mobile_number*, email*, user_id, branch_name, dept_name, parent_id, gender, shift_id, is_field_staff, dob, address, emergency_contact_no, blood_group, bank_name, bank_branch, acc_no, ifsc_code} | - | SELF | id: mobile_number, user_id |
+| 49 | POST | `/addstaff/` | `add_staff_route` | router/add_staff.py:15 | body `AddStaffRequest` {name*, emp_id*, mobile_number*, email*, user_id, branch_name, dept_name, parent_id, gender, shift_id, is_field_staff, dob, address, emergency_contact_no, blood_group, bank_name, bank_branch, acc_no, ifsc_code} | `{success, message, user_id, staff_count (int or null), company_activated (bool: true once per company when staff_count >= ACTIVATION_STAFF_THRESHOLD)}` | SELF | id: mobile_number, user_id |
 | 50 | GET | `/addstaff/next-emp-id` | `get_next_employee_id_route` | router/add_staff.py:20 | query `user_id`*; query `role_id`* | - | SELF | id: role_id, user_id |
 | 51 | GET | `/addstaff/validate-emp-id` | `validate_employee_id_route` | router/add_staff.py:28 | query `user_id`*; query `role_id`*; query `emp_id`* | - | SELF | id: role_id, user_id |
 | 52 | GET | `/addstaff/count/{org_id}` | `get_staff_count_route` | router/add_staff.py:80 | path `org_id`* | - | SELF | id: org_id |
@@ -339,7 +339,7 @@ Columns: `#` sequential id; Params: `*` = required, types omitted (see the domai
 | 115 | GET | `/face/check/{user_id}` | `check_face_registered_endpoint` | router/face_attendance.py:13 | path `user_id`* | - | SELF | id: user_id |
 | 116 | POST | `/face/check-location` | `check_punch_location_endpoint` | router/face_attendance.py:19 | form `user_id`*; form `latitude`*; form `longitude`* | - | SELF | id: user_id |
 | 117 | POST | `/face/register` | `register_face_endpoint` | router/face_attendance.py:29 | form `user_id`*; form `org_id`*; file `faces`* | - | PLAN | replaces the stored face embeddings of ANY user id (ml/s3.py:30-69); plan gate camera_punch only |
-| 118 | POST | `/face/punch` | `punch_endpoint` | router/face_attendance.py:39 | form `user_id`*; form `org_id`*; form `action`*; file `face`*; form `latitude`; form `longitude`; form `force_accept` | - | PLAN+BIO | plan gate camera_punch + face match unless force_accept=true (router/face_attendance.py:48) |
+| 118 | POST | `/face/punch` | `punch_endpoint` | router/face_attendance.py:39 | form `user_id`*; form `org_id`*; form `action`*; file `face`*; form `latitude`; form `longitude`; form `force_accept` | punch-in success adds `first_punch_in` (bool: true once per company, the first punch-in ever) | PLAN+BIO | plan gate camera_punch + face match unless force_accept=true (router/face_attendance.py:48) |
 
 ### 4.8 staff_location  ([domain doc](../domains/staff_location.md)) - 7 decorators
 

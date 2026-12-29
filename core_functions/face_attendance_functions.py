@@ -15,6 +15,7 @@ from psycopg2.extras import RealDictCursor
 from ml.s3 import save_punch_image
 from core_functions.auth_function import send_punch_in_out_notification
 from core_functions import attendance_rules as rules
+from core_functions import company_milestones
 from core_functions.attendance_functions import shift_for
 
 logger = logging.getLogger(__name__)
@@ -409,6 +410,10 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
                 attendance_id = cursor.fetchone()['id']
                 conn.commit()
 
+                # First punch-in ever recorded for the company (flag in company_milestone; best-effort, own commit, never raises): the app
+                # fires the Meta event FirstPunchIn only when this is True.
+                first_punch_in = company_milestones.record_punch_in(conn, cursor, org_id)
+
                 # Upload punch photo to S3 in background — don't block the response
                 async def _save_punch_in_photo(aid=attendance_id, ib=img_bytes):
                     try:
@@ -451,7 +456,8 @@ async def _punch_core(att, user_id: str, org_id: str, face: UploadFile, action: 
                     "message": "Punched in successfully",
                     "attendance_id": attendance_id,
                     "time": convert_utc_to_ist(now).strftime("%I:%M %p"),
-                    "face_mismatch": face_mismatch
+                    "face_mismatch": face_mismatch,
+                    "first_punch_in": first_punch_in  # additive: True once per company
                 }
                 if auto_closed_previous:
                     response["auto_closed_previous"] = True  # additive (D-22)

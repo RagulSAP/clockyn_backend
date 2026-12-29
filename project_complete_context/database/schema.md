@@ -1604,6 +1604,13 @@ Column notation: type as in the DDL (`int4` = integer, `int2` = smallint, `varch
 **Keys / indexes.** PK `id`; `meta_event_log_event_key_key UNIQUE (event_key)`; `idx_meta_event_log_due` (status, next_attempt_at); `idx_meta_event_log_created` (created_at DESC). No foreign keys (billing records outlive an account).  
 **Notes.** `failed` with `next_attempt_at` set = a retry is due (backoff 1, 2, 4 ... minutes up to 6 h, 10 attempts); `failed` with `next_attempt_at` NULL = gave up. `skipped` = not sent on purpose, `last_error` says why: `meta_not_configured`, `no_meta_identity`, `zero_value`, `account_deleted`. Account deletion sets `user_id` / `org_id` to NULL and cancels unsent rows. The retry tick (`META_CAPI_SCHEDULER`) re-sends due rows and records activated orders that have no row.
 
+#### `company_milestone`
+
+**Purpose.** Once-per-company flags for the mobile app's Meta events (migration 048). The app fires `CompanyActivated` / `FirstPunchIn` only when the server says "first": `POST /addstaff/` answers `company_activated: true` and `POST /face/punch` (punch-in) answers `first_punch_in: true` only on the call that inserted the row (`core_functions/company_milestones.py`, `INSERT ... ON CONFLICT (org_id, milestone) DO NOTHING`, `cursor.rowcount == 1`). Reinstalls, re-logins, duplicate / concurrent calls and delete + re-add of staff never produce a second "first".  
+**Columns.** `org_id varchar(36) NOT NULL` (the company owner's `users.user_id`, the id the app calls `org_id`), `milestone varchar(40) NOT NULL` (`company_activated` | `first_punch_in`, CHECK), `reached_at timestamptz NOT NULL` default `now()`.  
+**Keys / indexes.** PK `(org_id, milestone)`; FK `company_milestone_org_fkey` -> `users(user_id)` ON DELETE CASCADE (like `meta_identity`).  
+**Notes.** `company_activated` is claimed when the active staff count (roles 2 and 3, status 1; the same count as the plan's staff limit) is `>= ACTIVATION_STAFF_THRESHOLD` (env, default 3) after a staff add. Best-effort: a failure in the milestone code is logged and never breaks staff creation or a punch. Deleted by `data_lifecycle.anonymise_user_row` (account deletion). No personal data.
+
 #### `support_video`
 
 **Purpose.** The guide videos of the app's Support > Video Hub (`GET /support/videos` lists the `status = 1` rows, oldest id first) and of Console > Videos (`/support-videos`, `core_functions/support_video_functions.py`). Created in an earlier migration; migration 047 (2026-12-29) added three NULLable detail columns (existing rows stay valid with NULLs).  

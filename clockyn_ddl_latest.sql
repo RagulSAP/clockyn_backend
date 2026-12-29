@@ -1987,3 +1987,16 @@ CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_dev.meta_event_
 ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS duration_seconds int4 NULL CONSTRAINT support_video_duration_check CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400);
 ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS thumbnail_path varchar(300) NULL;
 ALTER TABLE clockyn_dev.support_video ADD COLUMN IF NOT EXISTS description varchar(300) NULL;
+
+-- ─── CREATE: company_milestone, once-per-company flags for the app's Meta events (migration 048; run once on existing databases) ───────
+-- One row per (company, milestone): company_activated (active staff count first reached ACTIVATION_STAFF_THRESHOLD) and first_punch_in.
+-- Written with INSERT ... ON CONFLICT DO NOTHING; only the call that inserts the row tells the app "first" (POST /add-staff, POST /face/punch).
+-- org_id is the company owner's users.user_id. Idempotent, a new table: nothing existing is changed. See migrations/048_company_milestone.sql.
+CREATE TABLE IF NOT EXISTS clockyn_dev.company_milestone (
+	org_id varchar(36) NOT NULL,
+	milestone varchar(40) NOT NULL,
+	reached_at timestamptz DEFAULT now() NOT NULL,
+	CONSTRAINT company_milestone_pkey PRIMARY KEY (org_id, milestone),
+	CONSTRAINT company_milestone_milestone_check CHECK (milestone IN ('company_activated', 'first_punch_in')),
+	CONSTRAINT company_milestone_org_fkey FOREIGN KEY (org_id) REFERENCES clockyn_dev.users(user_id) ON DELETE CASCADE
+);

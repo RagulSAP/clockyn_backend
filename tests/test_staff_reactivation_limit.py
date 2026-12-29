@@ -294,7 +294,7 @@ def test_add_staff_without_manager_stores_org_as_parent_and_no_manager(monkeypat
     sql, params = _insert(cur)
     assert "parent_id, manager_id," in sql and sql.count("%s") == len(params) == 15
     assert params[6] == "org1" and params[7] is None
-    assert not cur.find("AND role_id = 2 AND status = 1") and conn.commits == 1
+    assert not cur.find("AND role_id = 2 AND status = 1") and conn.commits == 2   # the staff row, then the milestone flag
 
 
 def test_add_staff_with_a_manager_keeps_the_org_as_parent_and_stores_manager_id(monkeypatch, no_whatsapp):

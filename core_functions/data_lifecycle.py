@@ -193,6 +193,8 @@ def anonymise_user_row(cursor, user_id: str, now: datetime) -> None:
         "UPDATE meta_event_log SET status = 'skipped', last_error = 'account_deleted', next_attempt_at = NULL "
         "WHERE user_id = %s AND status IN ('pending', 'failed')", (user_id,))
     cursor.execute("UPDATE meta_event_log SET user_id = NULL, org_id = NULL WHERE user_id = %s", (user_id,))
+    # the once-per-company milestone flags (CompanyActivated, FirstPunchIn) of the company this user owns (org_id = the owner's user_id)
+    cursor.execute("DELETE FROM company_milestone WHERE org_id = %s", (user_id,))
 
 
 def anonymise_staff_rows(cursor, user_id: str, now: datetime) -> List[str]:

@@ -11,6 +11,7 @@ import uuid
 import logging
 from utils.auth_mode import is_email_auth
 from core_functions import data_lifecycle
+from core_functions import company_milestones
 
 logger = logging.getLogger(__name__)
 
@@ -65,13 +66,7 @@ def assert_staff_capacity(cursor, org_id: str, lock: bool = False) -> None:
     """, (org_id, ist_today()))
     sub = cursor.fetchone()
     staff_limit = int(sub['staff_limit'] or TRIAL_STAFF_LIMIT) if sub else TRIAL_STAFF_LIMIT
-    cursor.execute(
-        """SELECT COUNT(*) AS cnt FROM users
-           WHERE role_id IN (2,3) AND status = 1
-           AND (parent_id = %s OR manager_id IN (SELECT m.user_id FROM users m WHERE m.parent_id = %s AND m.role_id = 2))""",
-        (org_id, org_id)
-    )
-    current_count = int(cursor.fetchone()['cnt'] or 0)
+    current_count = company_milestones.count_active_staff(cursor, org_id)
     if current_count >= staff_limit:
         raise HTTPException(
             status_code=403,
@@ -507,10 +502,15 @@ async def add_staff(data: AddStaffRequest):
         
         conn.commit()
 
+        # Milestones for the app's Meta events (best-effort, own commit, never raises): staff_count = active staff incl. the new member;
+        # company_activated is True only on the one call that first reaches ACTIVATION_STAFF_THRESHOLD (see core_functions/company_milestones.py).
+        staff_count, company_activated = company_milestones.record_staff_added(conn, cursor, org_id)
+
         # Send WhatsApp onboarding message (non-blocking, does not affect staff creation)
         try:
             if not data.mobile_number:
-                return {"success": True, "message": "Staff added successfully!", "user_id": new_user_id}
+                return {"success": True, "message": "Staff added successfully!", "user_id": new_user_id,
+                        "staff_count": staff_count, "company_activated": company_activated}
             from core_functions.whatsapp_service import send_employee_onboard_whatsapp
             cursor.execute("SELECT name FROM users WHERE user_id = %s", (org_id,))
             org_row = cursor.fetchone()
@@ -532,7 +532,9 @@ async def add_staff(data: AddStaffRequest):
         return {
             "success": True,
             "message": "Staff added successfully!",
-            "user_id": new_user_id
+            "user_id": new_user_id,
+            "staff_count": staff_count,
+            "company_activated": company_activated
         }
         
     except HTTPException:
