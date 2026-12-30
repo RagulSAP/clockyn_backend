@@ -104,7 +104,7 @@ def save_meta_identity(data: MetaIdentity, identity: Identity = Depends(require_
                 import threading as _threading
                 from services import meta_capi as _capi
                 _threading.Thread(
-                    target=_capi.trigger_pending_identity_for_org,
+                    target=_capi.trigger_pending_identity_for_user,
                     args=(identity.user_id,),
                     name="meta-id-trigger",
                     daemon=True,

@@ -447,7 +447,8 @@ def check_constraint(where, tname, con: Constraint, explicit_name, cat: Catalog,
                                            f"{con.kind}{con.cols} {con.expr} vs DDL {hit.kind}{hit.cols} {hit.expr}"))
 
 
-def check_table(where, mt: Table, cat: Catalog, out: list, relaxed: frozenset = frozenset()) -> None:
+def check_table(where, mt: Table, cat: Catalog, out: list, relaxed: frozenset = frozenset(),
+                redefined: frozenset = frozenset()) -> None:
     dt = cat.tables.get(mt.name)
     if dt is None:
         out.append(Finding("DRIFT", where, f"table {mt.name} is not in the DDL"))
@@ -463,6 +464,10 @@ def check_table(where, mt: Table, cat: Catalog, out: list, relaxed: frozenset = 
                 continue
             out.append(Finding("DRIFT", where, f"column {mt.name}.{c.name}: {diff}"))
     for con in mt.constraints.values():
+        # a LATER migration drops and re-adds this constraint (a widened CHECK), so the final DDL differs from this file on purpose;
+        # that later migration's own ADD CONSTRAINT is checked against the DDL
+        if (mt.name, con.name) in redefined:
+            continue
         check_constraint(where, mt.name, con, True, cat, out)
 
 
@@ -515,6 +520,34 @@ def _later_relaxed(info: MigrationInfo, all_infos: list) -> frozenset:
     return frozenset(out)
 
 
+def _later_redefined(info: MigrationInfo, all_infos: list) -> frozenset:
+    """(table, constraint name) pairs that a migration NUMBERED AFTER ``info`` adds with ALTER TABLE ... ADD CONSTRAINT."""
+    out = set()
+    for other in all_infos:
+        if other.number <= info.number or other.parse_error:
+            continue
+        for st, _in_do in other.stmts:
+            if isinstance(st, A.AlterTableStmt):
+                for cmd in st.cmds:
+                    if cmd.subtype == E.AlterTableType.AT_AddConstraint:
+                        con = _table_constraint(cmd.def_)
+                        if con is not None and con.name:
+                            out.add((_rel(st.relation), con.name))
+    return frozenset(out)
+
+
+def _readds_constraint(info: MigrationInfo, tname: str, name: str) -> bool:
+    """True when this same migration drops AND adds the constraint (a changed definition, checked at its ADD)."""
+    for st, _in_do in info.stmts:
+        if isinstance(st, A.AlterTableStmt) and _rel(st.relation) == tname:
+            for cmd in st.cmds:
+                if cmd.subtype == E.AlterTableType.AT_AddConstraint:
+                    con = _table_constraint(cmd.def_)
+                    if con is not None and con.name == name:
+                        return True
+    return False
+
+
 def analyse_migration(info: MigrationInfo, cat: Catalog, created_by: dict, all_infos: list) -> list[Finding]:
     out = list(info.findings)
     w = info.name
@@ -533,7 +566,7 @@ def analyse_migration(info: MigrationInfo, cat: Catalog, created_by: dict, all_i
         elif isinstance(st, A.CreateStmt):
             if not st.if_not_exists:
                 out.append(Finding("ERROR", w, f"CREATE TABLE {_rel(st.relation)} without IF NOT EXISTS (not re-runnable)"))
-            check_table(w, table_from_create(st), cat, out, _later_relaxed(info, all_infos))
+            check_table(w, table_from_create(st), cat, out, _later_relaxed(info, all_infos), _later_redefined(info, all_infos))
         elif isinstance(st, A.IndexStmt):
             if not st.if_not_exists:
                 out.append(Finding("ERROR", w, f"CREATE INDEX {st.idxname} without IF NOT EXISTS (not re-runnable)"))
@@ -664,7 +697,7 @@ def _alter_effect(w, info, tname, cmd, in_do, cat, precheck, out) -> None:
     elif cmd.subtype == T.AT_DropConstraint:
         if not cmd.missing_ok and not in_do:
             out.append(Finding("ERROR", w, f"DROP CONSTRAINT {cmd.name} without IF EXISTS or a guarding DO block"))
-        if cmd.name in dt.constraints:
+        if cmd.name in dt.constraints and not _readds_constraint(info, tname, cmd.name):
             out.append(Finding("DRIFT", w, f"constraint {cmd.name} is dropped by the migration but still in the DDL"))
     elif cmd.subtype == T.AT_DropColumn:
         out.append(Finding("ERROR", w, f"DROP COLUMN {tname}.{cmd.name}: migrations must never delete data"))

@@ -66,6 +66,8 @@ class FakeLog:
         self.rows: Dict[str, Dict[str, Any]] = {}   # event_key → row
         self._next_id = 1
         self._conn = None
+        self.identity_lookups: List[Any] = []        # params of every owner-identity lookup
+        self.owner_orgs: Dict[str, List[str]] = {}   # owner user_id -> org ids (org_info.parent_id)
 
     def insert(self, event_key, event_name, org_id, status, last_error, test_event, payload_json):
         if event_key in self.rows:
@@ -164,9 +166,17 @@ def _make_fake_db(log: FakeLog, identity=_IDENTITY_DEFAULT):
                               if r["status"] in ("pending", "failed") and
                               (r.get("next_attempt_at") is None or r["next_attempt_at"] <= datetime.now(timezone.utc))
                               ][:limit]
-            elif "FROM meta_identity WHERE user_id" in s:
-                if identity is not None:
-                    self._rows = [dict(identity)]
+            elif "UPDATE meta_event_log" in s and "SET status = 'pending'" in s and "org_info" in s:
+                orgs = log.owner_orgs.get(params[0], [])
+                hit = [r for r in log.rows.values() if r["status"] == "pending_identity" and r["org_id"] in orgs]
+                for r in hit:
+                    r["status"], r["next_attempt_at"] = "pending", None
+                self._rows = [{"event_key": r["event_key"], "event_name": r["event_name"]} for r in hit]
+            elif "FROM meta_identity mi JOIN org_info o" in s:
+                log.identity_lookups.append(params)
+                current = getattr(log, "identity_now", identity)
+                if current is not None:
+                    self._rows = [dict(current)]
 
         def fetchone(self):
             return self._rows.pop(0) if self._rows else None
@@ -614,3 +624,76 @@ def test_process_milestone_event_meta_response_stores_raw_body(monkeypatch):
     parsed = json.loads(raw)
     assert parsed.get("events_received") == 1
     assert parsed.get("fbtrace_id") == "TRACE1"
+
+
+# ── the company id is NOT the owner's user id (registration makes two uuids) ─────────────────────────────────────────────
+def test_identity_lookup_goes_through_org_info_with_the_company_id(monkeypatch):
+    log = FakeLog()
+    conn = _make_fake_db(log)
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-uuid-1", "first_punch_in")
+    M.process_milestone_event("first_punch_in:org-uuid-1", transport=httpx.MockTransport(Graph(OK_RESPONSE).handle_request))
+    assert log.identity_lookups == [("org-uuid-1",)]
+
+
+def test_saving_the_owner_identity_releases_pending_identity_rows_of_the_owned_company(monkeypatch):
+    log = FakeLog()
+    log.owner_orgs["owner-user-1"] = ["org-uuid-1"]          # owner user id differs from the company id
+    conn = _make_fake_db(log)
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-uuid-1", "company_created")
+    M.record_milestone_event("org-uuid-2", "company_created")   # someone else's company
+    for k in ("company_created:org-uuid-1", "company_created:org-uuid-2"):
+        log.rows[k]["status"] = "pending_identity"
+    monkeypatch.setattr(M, "process_milestone_event", lambda key, transport=None: "sent")
+    assert M.trigger_pending_identity_for_user("owner-user-1") == 1
+    assert log.rows["company_created:org-uuid-1"]["status"] == "pending"
+    assert log.rows["company_created:org-uuid-2"]["status"] == "pending_identity"
+
+
+def test_full_cycle_missing_identity_then_saved_then_released_and_sent(monkeypatch):
+    """Registration happens first (no identity yet) -> pending_identity, 0 attempts; the owner's identity arrives -> the row is
+    released and really sent (HTTP 200, events_received 1)."""
+    log = FakeLog()
+    log.owner_orgs["owner-user-1"] = ["org-uuid-1"]
+    conn = _make_fake_db(log, identity=None)
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-uuid-1", "company_created")
+    assert M.process_milestone_event("company_created:org-uuid-1") == "pending_identity"
+    row = log.rows["company_created:org-uuid-1"]
+    assert row["status"] == "pending_identity" and row["attempts"] == 0 and row["next_attempt_at"] is None
+    assert "pending_identity" not in M._DUE        # the retry tick never picks these rows up; only the identity save releases them
+
+    log.identity_now = dict(_DEFAULT_IDENTITY)               # the app posts the identity
+    graph = Graph(OK_RESPONSE)
+    sent = M.trigger_pending_identity_for_user("owner-user-1", transport=httpx.MockTransport(graph.handle_request))
+    assert sent == 1
+    row = log.rows["company_created:org-uuid-1"]
+    assert row["status"] == "sent" and row["http_status"] == 200 and row["attempts"] == 1
+    body = json.loads(graph.requests[0].content)
+    event = body["data"][0]
+    assert event["event_id"] == "company_created:org-uuid-1" and event["event_name"] == "CompleteRegistration"
+    assert event["app_data"]["extinfo"][0] == "a2" and any(event["app_data"]["extinfo"][1:])
+
+
+def test_madid_is_sent_only_with_consent_and_never_as_zeros():
+    base = dict(_DEFAULT_IDENTITY)
+    assert M.usable_madid(base) == base["madid"]
+    assert M.usable_madid({**base, "tracking_enabled": False}) is None           # declined / limited
+    assert M.usable_madid({**base, "madid": "00000000-0000-0000-0000-000000000000"}) is None
+    assert M.usable_madid({**base, "madid": None}) is None
+    s = M.get_settings()
+    declined = M.build_milestone_event("org-1", "first_punch_in", s, 1_700_000_000, {**base, "tracking_enabled": False})
+    assert "madid" not in declined["user_data"] and declined["app_data"]["advertiser_tracking_enabled"] == 0
+    allowed = M.build_milestone_event("org-1", "first_punch_in", s, 1_700_000_000, base)
+    assert allowed["user_data"]["madid"] == base["madid"] and allowed["app_data"]["advertiser_tracking_enabled"] == 1
+
+
+def test_purchase_event_carries_madid_only_with_consent():
+    s = M.get_settings()
+    ctx = {"event_key": "purchase:1", "value": 100, "currency": "INR", "user_id": "u1", "event_time": 1_700_000_000}
+    assert M.build_event(ctx, dict(_DEFAULT_IDENTITY), s)["user_data"]["madid"] == _DEFAULT_IDENTITY["madid"]
+    assert "madid" not in M.build_event(ctx, {**_DEFAULT_IDENTITY, "tracking_enabled": False}, s)["user_data"]

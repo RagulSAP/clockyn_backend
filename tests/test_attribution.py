@@ -643,7 +643,7 @@ def test_a_new_database_has_no_meta_columns_or_old_table_but_keeps_install_sourc
 
 def test_the_drop_statements_for_existing_databases_are_there_but_not_run():
     lines = (ROOT / "clockyn_ddl_latest.sql").read_text(encoding="utf-8").splitlines()
-    drops = [l for l in lines if "DROP" in l and ("meta_" in l or "attribution_platform" in l)]
+    drops = [l for l in lines if "DROP" in l and "DROP CONSTRAINT" not in l and ("meta_" in l or "attribution_platform" in l)]
     assert len(drops) == 5 and all(l.startswith("-- ") for l in drops)        # commented out: nothing runs
     assert not any("DROP" in l and "install_source" in l for l in lines)
 

@@ -1,6 +1,7 @@
 """Meta Conversions API (CAPI) for app events: the SERVER sends the paid-plan Purchase to Meta.
 
-The phone SDK keeps sending install / app open / registration. The Purchase is sent from here, after a paid order was activated
+The phone SDK keeps sending install / app open (and StartTrial / StaffAdded). The company milestones (CompleteRegistration, CompanyActivated,
+FirstPunchIn) and the Purchase are sent from here only, so Meta counts each once. The Purchase is sent after a paid order was activated
 (client verify call or Razorpay webhook), so it cannot be lost with a closed app, a blocked SDK or an ad blocker.
 
 SPEC FACTS, read on 2026-12-28 from Meta's current documentation (developers.facebook.com/documentation/ads-commerce/conversions-api:
@@ -22,7 +23,7 @@ app-events, parameters/app-data, parameters/server-event, parameters/customer-in
     (required), 5 device model, 6 locale, 7 time zone abbreviation, 8 carrier, 9 screen width, 10 screen height, 11 screen density,
     12 CPU cores, 13 external storage GB, 14 free external storage GB, 15 device time zone name.
   * user_data: anon_id (the app install id; app events only; NEVER hashed) and madid (Android advertising id / iOS IDFA; never hashed;
-    not collected by this app) identify the install. em and ph are SHA-256 of the normalised value, as a string or a list of strings:
+    sent only when the user allows ad tracking and the id is not all zeros, see usable_madid) identify the install. em and ph are SHA-256 of the normalised value, as a string or a list of strings:
     em = trim + lower-case; ph = digits only, WITH the country code, no leading zeros (e.g. 919876543210). external_id: any advertiser
     id, hashing recommended (not required), same format as in the other channels. client_ip_address / client_user_agent are never hashed.
   * Purchase custom_data: value (number) and currency (ISO 4217, upper case). Extra keys are allowed.
@@ -200,6 +201,17 @@ def _num(value: Any) -> float:
         return 0.0
 
 
+def usable_madid(identity: Dict[str, Any]) -> Optional[str]:
+    """The advertising id (Android GAID / iOS IDFA) to send as user_data.madid: only when the user allows ad tracking
+    (tracking_enabled) and it is a real id (an all-zero id is what the OS returns when the user opted out). Never hashed, never logged."""
+    if not identity.get("tracking_enabled"):
+        return None
+    madid = (identity.get("madid") or "").strip()
+    if not madid or not madid.replace("-", "").strip("0"):
+        return None
+    return madid
+
+
 def build_extinfo(identity: Dict[str, Any], package: str) -> List[str]:
     """The 16 position extinfo array (see the header)."""
     platform = (identity.get("platform") or "").lower()
@@ -229,6 +241,9 @@ def build_event(ctx: Dict[str, Any], identity: Dict[str, Any], settings: Setting
     `contact` (users.email / mobile_number) is used ONLY when settings.send_pii."""
     from utils import branding
     user_data: Dict[str, Any] = {"anon_id": identity["anon_id"]}
+    madid = usable_madid(identity)
+    if madid:
+        user_data["madid"] = madid
     external = hash_external_id(ctx.get("user_id"))
     if external:
         user_data["external_id"] = [external]
@@ -573,7 +588,7 @@ def build_milestone_event(org_id: str, milestone: str, settings: Settings, event
     if ext:
         user_data["external_id"] = [ext]
     if identity:
-        madid = (identity.get("madid") or "").strip()
+        madid = usable_madid(identity)
         if madid:
             user_data["madid"] = madid
         app_data: Dict[str, Any] = {
@@ -654,7 +669,10 @@ def process_milestone_event(event_key: str, transport: Optional[httpx.BaseTransp
         # Check identity BEFORE counting an attempt: if identity is missing the row waits at
         # pending_identity (no attempt consumed) until the app calls POST /attribution/meta-identity,
         # which resets it to pending and triggers immediate sending.
-        cursor.execute("SELECT * FROM meta_identity WHERE user_id = %s", (row["org_id"],))
+        # org_id is the company id, a different uuid from the owner's user_id: the owner is org_info.parent_id.
+        cursor.execute(
+            "SELECT mi.* FROM meta_identity mi JOIN org_info o ON o.parent_id = mi.user_id "
+            "WHERE o.org_id = %s ORDER BY mi.updated_at DESC LIMIT 1", (row["org_id"],))
         identity_row = cursor.fetchone()
         if identity_row is None:
             _set_pending_identity(conn, row["id"])
@@ -720,11 +738,11 @@ def schedule_milestone(org_id: str, milestone: str, force: bool = False) -> bool
         return False
 
 
-def trigger_pending_identity_for_org(org_id: str) -> int:
-    """Called after meta_identity is saved for org_id: resets any pending_identity milestone rows to
-    pending and attempts to send them immediately. Returns the count of rows sent.
+def trigger_pending_identity_for_user(user_id: str, transport: Optional[httpx.BaseTransport] = None) -> int:
+    """Called after meta_identity is saved for user_id: resets the pending_identity milestone rows of the companies this user
+    owns (org_info.parent_id = user_id) to pending and attempts to send them immediately. Returns the count of rows sent.
     Never raises; designed to run in a background thread."""
-    if not org_id:
+    if not user_id:
         return 0
     conn = get_db_connection()
     try:
@@ -732,9 +750,10 @@ def trigger_pending_identity_for_org(org_id: str) -> int:
         cursor.execute(
             """UPDATE meta_event_log
                SET status = 'pending', next_attempt_at = NULL, updated_at = now()
-               WHERE org_id = %s AND status = 'pending_identity'
+               WHERE status = 'pending_identity'
+                 AND org_id IN (SELECT o.org_id FROM org_info o WHERE o.parent_id = %s)
                RETURNING event_key, event_name""",
-            (org_id,),
+            (user_id,),
         )
         rows = [(r["event_key"], r["event_name"]) for r in cursor.fetchall()]
         conn.commit()
@@ -743,7 +762,7 @@ def trigger_pending_identity_for_org(org_id: str) -> int:
             conn.rollback()
         except Exception:
             pass
-        logger.exception("meta_capi: trigger_pending_identity failed for org %s", org_id)
+        logger.exception("meta_capi: trigger_pending_identity failed for user %s", user_id)
         return_connection(conn)
         return 0
     return_connection(conn)
@@ -751,7 +770,7 @@ def trigger_pending_identity_for_org(org_id: str) -> int:
     for key, name in rows:
         try:
             if name in _MILESTONE_EVENTS:
-                status = process_milestone_event(key)
+                status = process_milestone_event(key, transport=transport)
                 if status == "sent":
                     sent += 1
                     logger.info("meta_capi: pending_identity row %s sent after identity arrived", key)

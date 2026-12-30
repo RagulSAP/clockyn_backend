@@ -14,6 +14,12 @@ ALTER TABLE meta_event_log ADD COLUMN IF NOT EXISTS updated_at         timestamp
 
 -- company_milestone: add company_created so the registration path can claim it.
 -- DROP + ADD is safe: the constraint is a check on a varchar, no index, no FK dependency.
-ALTER TABLE company_milestone DROP CONSTRAINT IF EXISTS company_milestone_milestone_check;
-ALTER TABLE company_milestone ADD CONSTRAINT company_milestone_milestone_check
-    CHECK (milestone IN ('company_created', 'company_activated', 'first_punch_in'));
+DO $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'company_milestone_milestone_check'
+	               AND conrelid = to_regclass('company_milestone') AND pg_get_constraintdef(oid) LIKE '%company_created%') THEN
+		ALTER TABLE company_milestone DROP CONSTRAINT IF EXISTS company_milestone_milestone_check;
+		ALTER TABLE company_milestone ADD CONSTRAINT company_milestone_milestone_check
+			CHECK (milestone IN ('company_created', 'company_activated', 'first_punch_in'));
+	END IF;
+END $$;
