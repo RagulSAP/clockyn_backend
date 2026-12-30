@@ -132,7 +132,10 @@ async def deactivate_org(org_id: str, data: OrgStatusRequest):
 
 @router.delete("/organizations/{org_id}")
 async def delete_org(org_id: str, data: OrgStatusRequest):
-    return await update_org_status(org_id, 2, data.changed_by)
+    # Console > Organizations > Delete. A COMPLETE deletion (rows removed, staff included). It used to call update_org_status(.., 2), which only
+    # switched the company off and marked its users deleted. Deactivate / activate stay on the two routes above.
+    from core_functions.company_functions import delete_organization
+    return await delete_organization(org_id, data.changed_by)
 
 
 @router.get("/org/{org_id}/info")

@@ -438,6 +438,72 @@ async def get_deletion_requests():
         return_connection(conn)
 
 
+async def delete_organization(org_id: str, changed_by: str = ""):
+    """Console > Organizations > Delete: removes the organisation COMPLETELY (rows gone, not just switched off), staff included, so every
+    app token of its owner, managers and staff stops working and their apps sign out on the next request.
+    The owner's only organisation: the same complete deletion as `delete_user_account` (the owner's own login goes too, in either
+    ACCOUNT_DELETE_ANONYMISE mode). One of several organisations of the same owner: only that organisation and its staff go; the owner
+    and the other organisations stay (hard-delete mode only; with ACCOUNT_DELETE_ANONYMISE on that case is refused, nothing is changed)."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cursor.execute("SELECT org_id, parent_id FROM org_info WHERE org_id = %s", (org_id,))
+        org = cursor.fetchone()
+        if not org:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        owner = org["parent_id"]
+        siblings = []
+        if owner:
+            cursor.execute("SELECT org_id FROM org_info WHERE parent_id = %s", (owner,))
+            siblings = [r["org_id"] for r in cursor.fetchall()]
+        cursor.execute("SELECT user_id FROM users WHERE parent_id = %s AND role_id IN (2, 3)", (org_id,))
+        staff_ids = [r["user_id"] for r in cursor.fetchall()]
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Unexpected server error")
+        raise HTTPException(status_code=500, detail="Internal server error")
+    finally:
+        cursor.close()
+        return_connection(conn)
+
+    logger.warning("organization delete: org=%s owner=%s by=%s", org_id, owner, (changed_by or "")[:60])
+    if owner and len(siblings) <= 1:
+        result = await delete_user_account(owner)
+    else:
+        if account_delete_anonymises():
+            raise HTTPException(status_code=400, detail="This owner has more than one organization; deleting just one of them is not supported while ACCOUNT_DELETE_ANONYMISE is on.")
+        conn = get_db_connection()
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+        try:
+            from core_functions import referral_functions
+            referral_functions.delete_org_referral_data(cursor, [org_id])
+            face_user_ids = _hard_delete_org(cursor, org_id)
+            conn.commit()
+        except HTTPException:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            logger.exception("organization delete failed")
+            raise HTTPException(status_code=500, detail="Failed to delete organization")
+        finally:
+            cursor.close()
+            return_connection(conn)
+        for face_user_id in face_user_ids:         # best effort, never raises (failures are logged)
+            data_lifecycle.remove_face_data(face_user_id)
+        result = {"success": True, "message": "Organization and all its data deleted successfully"}
+
+    # staff with a live push / SSE session are signed out at once (best effort; their tokens are already refused)
+    try:
+        from core_functions.session_registry import force_logout_user
+        for uid in staff_ids:
+            await force_logout_user(uid)
+    except Exception:
+        logger.exception("force logout after organization delete failed")
+    return result
+
+
 async def process_deletion_request(user_id: str):
     """Console > Account deletion: the operator deletes the account of an owner who asked for it (`POST /company/request-deletion/{user_id}`).
     Only an account with a PENDING request can be processed here (this operator route cannot be used to delete any other account), and the
@@ -465,6 +531,55 @@ def account_delete_anonymises() -> bool:
     return (os.getenv("ACCOUNT_DELETE_ANONYMISE") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _hard_delete_org(cursor, org_id: str) -> List[str]:
+    """Permanently deletes ONE organisation and everything of it: its staff and managers (with their attendance, payroll, requests, ...),
+    its leads, shifts, holidays, payslips, departments, branches and the org_info row. The caller owns the transaction (commit / rollback),
+    the referral rows, the owner's own user row and the face-data cleanup after the commit. Returns the staff user ids (for that cleanup)."""
+    # Get all staff/employees in this organization
+    cursor.execute("SELECT user_id FROM users WHERE parent_id = %s", (org_id,))
+    staff_users = cursor.fetchall()
+
+    # Delete staff-related data
+    for staff in staff_users:
+        staff_user_id = staff['user_id']
+        cursor.execute("DELETE FROM users_additional_info WHERE user_id = %s", (staff_user_id,))
+        cursor.execute("DELETE FROM attendance WHERE user_id = %s", (staff_user_id,))
+        cursor.execute("DELETE FROM payroll WHERE user_id = %s", (staff_user_id,))
+        cursor.execute("DELETE FROM odometer_readings WHERE user_id = %s", (staff_user_id,))
+        cursor.execute("DELETE FROM travel_bill_expenses WHERE user_id = %s", (staff_user_id,))
+        cursor.execute("DELETE FROM incentive_templates WHERE user_id = %s", (staff_user_id,))
+        # Delete requests and leave_dates
+        cursor.execute("DELETE FROM leave_dates WHERE request_id IN (SELECT request_id FROM requests WHERE user_id = %s)", (staff_user_id,))
+        cursor.execute("DELETE FROM requests WHERE user_id = %s", (staff_user_id,))
+    
+    # Delete all staff in this organization
+    cursor.execute("DELETE FROM users WHERE parent_id = %s", (org_id,))
+    
+    # Delete org-related data
+    cursor.execute("DELETE FROM leads_assignment_info WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM leads_info WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM leads_category_info WHERE org_id = %s", (org_id,))
+    # Delete incentive details first
+    cursor.execute("DELETE FROM incentive_count_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM incentive_turnover_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM incentive_overtime_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM incentive_bonus_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM incentive_templates WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM shift WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM manager_permissions WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM company_additional_info WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM firm_holidays WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM daily_hourly_wages WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM activity_tracking WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM payslip_add_earnings WHERE pay_slip_id IN (SELECT pay_slip_id FROM pay_slip WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM payslip_add_deduction WHERE pay_slip_id IN (SELECT pay_slip_id FROM pay_slip WHERE org_id = %s)", (org_id,))
+    cursor.execute("DELETE FROM pay_slip WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM dept_info WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM branch_info WHERE org_id = %s", (org_id,))
+    cursor.execute("DELETE FROM org_info WHERE org_id = %s", (org_id,))
+    return [s['user_id'] for s in staff_users]
+
+
 async def delete_user_account(user_id: str):
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -489,51 +604,7 @@ async def delete_user_account(user_id: str):
         referral_functions.delete_org_referral_data(cursor, [o['org_id'] for o in orgs])
 
         for org in orgs:
-            org_id = org['org_id']
-
-            # Get all staff/employees in this organization
-            cursor.execute("SELECT user_id FROM users WHERE parent_id = %s", (org_id,))
-            staff_users = cursor.fetchall()
-            face_user_ids.extend(s['user_id'] for s in staff_users)
-
-            # Delete staff-related data
-            for staff in staff_users:
-                staff_user_id = staff['user_id']
-                cursor.execute("DELETE FROM users_additional_info WHERE user_id = %s", (staff_user_id,))
-                cursor.execute("DELETE FROM attendance WHERE user_id = %s", (staff_user_id,))
-                cursor.execute("DELETE FROM payroll WHERE user_id = %s", (staff_user_id,))
-                cursor.execute("DELETE FROM odometer_readings WHERE user_id = %s", (staff_user_id,))
-                cursor.execute("DELETE FROM travel_bill_expenses WHERE user_id = %s", (staff_user_id,))
-                cursor.execute("DELETE FROM incentive_templates WHERE user_id = %s", (staff_user_id,))
-                # Delete requests and leave_dates
-                cursor.execute("DELETE FROM leave_dates WHERE request_id IN (SELECT request_id FROM requests WHERE user_id = %s)", (staff_user_id,))
-                cursor.execute("DELETE FROM requests WHERE user_id = %s", (staff_user_id,))
-            
-            # Delete all staff in this organization
-            cursor.execute("DELETE FROM users WHERE parent_id = %s", (org_id,))
-            
-            # Delete org-related data
-            cursor.execute("DELETE FROM leads_assignment_info WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM leads_info WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM leads_category_info WHERE org_id = %s", (org_id,))
-            # Delete incentive details first
-            cursor.execute("DELETE FROM incentive_count_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM incentive_turnover_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM incentive_overtime_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM incentive_bonus_details WHERE incentive_id IN (SELECT incentive_id FROM incentive_templates WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM incentive_templates WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM shift WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM manager_permissions WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM company_additional_info WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM firm_holidays WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM daily_hourly_wages WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM activity_tracking WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM payslip_add_earnings WHERE pay_slip_id IN (SELECT pay_slip_id FROM pay_slip WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM payslip_add_deduction WHERE pay_slip_id IN (SELECT pay_slip_id FROM pay_slip WHERE org_id = %s)", (org_id,))
-            cursor.execute("DELETE FROM pay_slip WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM dept_info WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM branch_info WHERE org_id = %s", (org_id,))
-            cursor.execute("DELETE FROM org_info WHERE org_id = %s", (org_id,))
+            face_user_ids.extend(_hard_delete_org(cursor, org['org_id']))
         
         # Delete user's own data
         cursor.execute("DELETE FROM users_additional_info WHERE user_id = %s", (user_id,))
