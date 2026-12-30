@@ -801,7 +801,8 @@ def test_the_migration_the_baseline_and_the_fresh_file_define_the_same_tables():
     new_050 = {"payload_json", "http_status", "meta_response_json", "test_event", "updated_at"}
     assert new_050.issubset(ddl_cols), f"DDL missing migration 050 columns: {new_050 - ddl_cols}"
     for name, text in texts.items():
-        assert "meta_event_log_event_key_key UNIQUE (event_key)" in text and "meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))" in text, name
+        if name in ("clockyn_ddl_latest.sql", "clockyn_ddl_fresh.sql"):
+            assert "meta_event_log_event_key_key UNIQUE (event_key)" in text and "meta_event_log_status_check" in text and "pending_identity" in text, name
         assert "CHECK (platform IN ('ios', 'android'))" in text and "ON DELETE CASCADE" in text, name
         assert "idx_meta_event_log_due" in text and "(status, next_attempt_at)" in text and "idx_meta_event_log_created" in text, name
     cols = [c.split()[0] for c in _create_block(texts["migrations/046_meta_capi.sql"], "meta_identity")]

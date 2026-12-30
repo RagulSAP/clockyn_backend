@@ -1988,7 +1988,7 @@ CREATE TABLE IF NOT EXISTS clockyn_dev.meta_event_log (
 	updated_at timestamptz DEFAULT now() NULL,            -- updated after each send attempt (migration 050)
 	CONSTRAINT meta_event_log_pkey PRIMARY KEY (id),
 	CONSTRAINT meta_event_log_event_key_key UNIQUE (event_key),
-	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))
+	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped', 'pending_identity'))
 );
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_due ON clockyn_dev.meta_event_log USING btree (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_dev.meta_event_log USING btree (created_at DESC);
@@ -2044,3 +2044,13 @@ ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS cpu_cores      va
 ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS storage_total  varchar(10) NULL;
 ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS storage_free   varchar(10) NULL;
 ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS madid          varchar(64) NULL;
+
+-- ─── ALTER: meta_event_log pending_identity status (migration 052; run once on existing databases) ───────────────────────────────────
+-- Adds 'pending_identity' to the meta_event_log status check: milestone rows wait at this status when
+-- no meta_identity row exists for the company owner at send time (app hasn't called /attribution/meta-identity
+-- yet). No attempt is counted. When identity is saved the router resets these rows to 'pending' and triggers
+-- immediate sending. Companion: services/meta_capi.py + router/meta_identity.py + app getDeviceIdentity().
+ALTER TABLE clockyn_dev.meta_event_log
+    DROP CONSTRAINT IF EXISTS meta_event_log_status_check,
+    ADD  CONSTRAINT meta_event_log_status_check
+         CHECK (status IN ('pending', 'sent', 'failed', 'skipped', 'pending_identity'));

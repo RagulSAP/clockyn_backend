@@ -1667,7 +1667,7 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.meta_event_log (
 	updated_at timestamptz DEFAULT now() NULL,            -- updated after each send attempt (migration 050)
 	CONSTRAINT meta_event_log_pkey PRIMARY KEY (id),
 	CONSTRAINT meta_event_log_event_key_key UNIQUE (event_key),
-	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))
+	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped', 'pending_identity'))
 );
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_due ON clockyn_prod.meta_event_log USING btree (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_meta_event_log_created ON clockyn_prod.meta_event_log USING btree (created_at DESC);

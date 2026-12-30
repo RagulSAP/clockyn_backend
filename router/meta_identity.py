@@ -96,6 +96,21 @@ def save_meta_identity(data: MetaIdentity, identity: Identity = Depends(require_
              _cut(data.storage_total, "storage_total"), _cut(data.storage_free, "storage_free")),
         )
         conn.commit()
+        # After commit: trigger any milestone rows waiting for this user's identity (background, never blocks).
+        # Skipped under pytest: the trigger thread would call the real DB, not the monkeypatched one.
+        import sys as _sys
+        if "pytest" not in _sys.modules:
+            try:
+                import threading as _threading
+                from services import meta_capi as _capi
+                _threading.Thread(
+                    target=_capi.trigger_pending_identity_for_org,
+                    args=(identity.user_id,),
+                    name="meta-id-trigger",
+                    daemon=True,
+                ).start()
+            except Exception:
+                logger.warning("meta-identity: could not trigger pending_identity for user %s", identity.user_id)
     except Exception:
         logger.exception("meta-identity: could not save the identity of a user")
         if conn is not None:

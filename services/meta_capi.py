@@ -455,6 +455,14 @@ def _release(conn, row_id: int, seconds: int) -> None:
     conn.commit()
 
 
+def _set_pending_identity(conn, row_id: int) -> None:
+    """Mark a milestone row as waiting for the app to send device identity. No attempt is counted."""
+    _cursor(conn).execute(
+        "UPDATE meta_event_log SET status = 'pending_identity', next_attempt_at = NULL, updated_at = now() WHERE id = %s",
+        (row_id,))
+    conn.commit()
+
+
 def process_event(event_key: str, transport: Optional[httpx.BaseTransport] = None) -> Optional[str]:
     """Send one logged event if it is due. Returns the new status ('sent' / 'failed' / 'skipped'), or None when it was not due, already
     claimed by another worker or not sent now. Never raises."""
@@ -643,21 +651,20 @@ def process_milestone_event(event_key: str, transport: Optional[httpx.BaseTransp
         if not milestone or not row.get("org_id"):
             _finish(conn, row["id"], status="skipped", attempts=1, error="unknown_milestone", fbtrace_id=None)
             return "skipped"
+        # Check identity BEFORE counting an attempt: if identity is missing the row waits at
+        # pending_identity (no attempt consumed) until the app calls POST /attribution/meta-identity,
+        # which resets it to pending and triggers immediate sending.
+        cursor.execute("SELECT * FROM meta_identity WHERE user_id = %s", (row["org_id"],))
+        identity_row = cursor.fetchone()
+        if identity_row is None:
+            _set_pending_identity(conn, row["id"])
+            logger.info("meta_capi: %s set to pending_identity — waiting for app identity (org %s)", event_key, row["org_id"])
+            return "pending_identity"
         attempts = int(row.get("attempts") or 0) + 1
         event_time = _to_epoch(row.get("created_at"))
         if datetime.now(timezone.utc).timestamp() - event_time > MAX_EVENT_AGE.total_seconds():
             _finish(conn, row["id"], status="failed", attempts=attempts, fbtrace_id=None,
                     error="event older than 6.5 days: Meta no longer accepts it")
-            return "failed"
-        # Look up the company owner's device identity (org_id = owner user_id in this schema).
-        # If no identity found yet (app hasn't called /attribution/meta-identity), retry in 2 min.
-        cursor.execute("SELECT * FROM meta_identity WHERE user_id = %s", (row["org_id"],))
-        identity_row = cursor.fetchone()
-        if identity_row is None:
-            _finish(conn, row["id"], status="failed", attempts=attempts, fbtrace_id=None,
-                    error=SKIP_NO_IDENTITY,
-                    retry_in=None if attempts >= MAX_ATTEMPTS else min(120, backoff_seconds(attempts)))
-            logger.warning("meta_capi: %s no meta_identity for org %s (attempt %s)", event_key, row["org_id"], attempts)
             return "failed"
         event = build_milestone_event(row["org_id"], milestone, settings, event_time, dict(identity_row))
         body = build_request_body(event, settings)
@@ -711,6 +718,46 @@ def schedule_milestone(org_id: str, milestone: str, force: bool = False) -> bool
     except Exception:
         logger.exception("meta_capi: could not start the sender for milestone %s org %s", milestone, org_id)
         return False
+
+
+def trigger_pending_identity_for_org(org_id: str) -> int:
+    """Called after meta_identity is saved for org_id: resets any pending_identity milestone rows to
+    pending and attempts to send them immediately. Returns the count of rows sent.
+    Never raises; designed to run in a background thread."""
+    if not org_id:
+        return 0
+    conn = get_db_connection()
+    try:
+        cursor = _cursor(conn)
+        cursor.execute(
+            """UPDATE meta_event_log
+               SET status = 'pending', next_attempt_at = NULL, updated_at = now()
+               WHERE org_id = %s AND status = 'pending_identity'
+               RETURNING event_key, event_name""",
+            (org_id,),
+        )
+        rows = [(r["event_key"], r["event_name"]) for r in cursor.fetchall()]
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logger.exception("meta_capi: trigger_pending_identity failed for org %s", org_id)
+        return_connection(conn)
+        return 0
+    return_connection(conn)
+    sent = 0
+    for key, name in rows:
+        try:
+            if name in _MILESTONE_EVENTS:
+                status = process_milestone_event(key)
+                if status == "sent":
+                    sent += 1
+                    logger.info("meta_capi: pending_identity row %s sent after identity arrived", key)
+        except Exception:
+            logger.exception("meta_capi: could not process pending_identity row %s", key)
+    return sent
 
 
 # ═══════════════════════════════ 8. retry tick ═══════════════════════════════

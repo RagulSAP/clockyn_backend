@@ -90,7 +90,7 @@ class FakeLog:
         row = self.rows.get(key)
         if row is None:
             return None
-        if row["status"] in ("sent", "skipped"):
+        if row["status"] in ("sent", "skipped", "pending_identity"):
             return None
         if row.get("next_attempt_at") and row["next_attempt_at"] > datetime.now(timezone.utc):
             return None
@@ -148,6 +148,9 @@ def _make_fake_db(log: FakeLog, identity=_IDENTITY_DEFAULT):
                            fbtrace_id=fbtrace, http_status=http_st, meta_response_json=meta_resp,
                            next_attempt_at=(datetime.now(timezone.utc) + timedelta(seconds=retry_in)
                                             if retry_in is not None else None))
+            elif "UPDATE meta_event_log SET status = 'pending_identity'" in s:
+                rid = params[0]
+                log.update(rid, status="pending_identity", next_attempt_at=None)
             elif "UPDATE meta_event_log SET status = 'skipped'" in s:
                 error, rid = params
                 log.update(rid, status="skipped", last_error=error)
@@ -556,8 +559,8 @@ def test_build_milestone_event_no_madid_when_absent():
     assert "madid" not in ev["user_data"]
 
 
-def test_process_milestone_event_no_identity_marks_failed_with_retry(monkeypatch):
-    """When meta_identity is not found yet, the event should fail with a retry scheduled."""
+def test_process_milestone_event_no_identity_sets_pending_identity(monkeypatch):
+    """When meta_identity is not found yet, the row is set to pending_identity — no attempt counted."""
     log = FakeLog()
     conn = _make_fake_db(log, identity=None)   # simulate no identity row in DB
     monkeypatch.setattr(M, "get_db_connection", lambda: conn)
@@ -565,11 +568,11 @@ def test_process_milestone_event_no_identity_marks_failed_with_retry(monkeypatch
     M.record_milestone_event("org-new", "company_created")
 
     result = M.process_milestone_event("company_created:org-new")
-    assert result == "failed"
+    assert result == "pending_identity"
     row = log.rows["company_created:org-new"]
-    assert row["status"] == "failed"
-    assert row["last_error"] == M.SKIP_NO_IDENTITY
-    assert row["next_attempt_at"] is not None   # retry scheduled (not gave up)
+    assert row["status"] == "pending_identity"
+    assert row.get("next_attempt_at") is None   # no retry scheduled — trigger fires when identity arrives
+    assert row.get("attempts", 0) == 0           # no attempt consumed
 
 
 def test_process_milestone_event_uses_identity_from_db(monkeypatch):
