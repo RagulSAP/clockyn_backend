@@ -703,7 +703,9 @@ def test_the_identity_is_upserted_for_the_token_user(identity_client):
     assert r.status_code == 200 and r.json() == {"success": True}
     sql, params = store.log[0]
     assert sql.startswith("INSERT INTO meta_identity") and "ON CONFLICT (user_id) DO UPDATE" in sql and "updated_at = now()" in sql
-    assert params == ("owner-9", "anon-123", "android", "1.4.2", "14", "Pixel 8", "en_IN", "Asia/Kolkata", True)
+    # first 9 params are the original fields; the rest are the new migration-051 fields (all None when not sent)
+    assert params[:9] == ("owner-9", "anon-123", "android", "1.4.2", "14", "Pixel 8", "en_IN", "Asia/Kolkata", True)
+    assert all(p is None for p in params[9:])   # new fields default to None when not in the request body
     assert store.events == ["commit"]
 
 
@@ -776,10 +778,16 @@ def _create_block(text, table):
 
 def test_the_migration_the_baseline_and_the_fresh_file_define_the_same_tables():
     texts = {n: (ROOT / n).read_text(encoding="utf-8") for n in ("migrations/046_meta_capi.sql", "clockyn_ddl_latest.sql", "clockyn_ddl_fresh.sql")}
-    # meta_identity is unchanged by later migrations: all three files must agree.
-    assert _create_block(texts["migrations/046_meta_capi.sql"], "meta_identity") \
-        == _create_block(texts["clockyn_ddl_latest.sql"], "meta_identity") \
-        == _create_block(texts["clockyn_ddl_fresh.sql"], "meta_identity")
+    # migration 046 defines the original meta_identity columns; DDL files have the full set including migration 051 additions.
+    mi_046 = set(c.split()[0] for c in _create_block(texts["migrations/046_meta_capi.sql"], "meta_identity"))
+    mi_latest = set(c.split()[0] for c in _create_block(texts["clockyn_ddl_latest.sql"], "meta_identity"))
+    mi_fresh = set(c.split()[0] for c in _create_block(texts["clockyn_ddl_fresh.sql"], "meta_identity"))
+    assert mi_046.issubset(mi_latest), f"DDL latest missing migration-046 meta_identity columns: {mi_046 - mi_latest}"
+    assert mi_046.issubset(mi_fresh), f"DDL fresh missing migration-046 meta_identity columns: {mi_046 - mi_fresh}"
+    # The two DDL files must define meta_identity identically (both should have migration-051 columns).
+    assert mi_latest == mi_fresh, f"DDL files differ in meta_identity columns"
+    new_051 = {"timezone_abbr", "carrier", "screen_width", "screen_height", "screen_density", "cpu_cores", "storage_total", "storage_free", "madid"}
+    assert new_051.issubset(mi_latest), f"DDL latest missing migration-051 meta_identity columns: {new_051 - mi_latest}"
     # meta_event_log gained columns in migration 050: the two DDL files must agree with each other (the latest schema).
     assert _create_block(texts["clockyn_ddl_latest.sql"], "meta_event_log") \
         == _create_block(texts["clockyn_ddl_fresh.sql"], "meta_event_log"), \

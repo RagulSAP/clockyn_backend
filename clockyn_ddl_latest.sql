@@ -1950,6 +1950,15 @@ CREATE TABLE IF NOT EXISTS clockyn_dev.meta_identity (
 	locale varchar(20) NULL,
 	timezone varchar(64) NULL,
 	tracking_enabled boolean DEFAULT false NOT NULL,      -- iOS: the App Tracking Transparency answer; Android: ad tracking allowed
+	timezone_abbr varchar(20) NULL,                       -- extinfo[7]: abbreviated tz, e.g. "IST" (migration 051)
+	carrier varchar(50) NULL,                             -- extinfo[8]: mobile carrier name (migration 051)
+	screen_width varchar(10) NULL,                        -- extinfo[9]: pixels (migration 051)
+	screen_height varchar(10) NULL,                       -- extinfo[10]: pixels (migration 051)
+	screen_density varchar(10) NULL,                      -- extinfo[11]: DPI (migration 051)
+	cpu_cores varchar(5) NULL,                            -- extinfo[12]: CPU core count (migration 051)
+	storage_total varchar(10) NULL,                       -- extinfo[13]: external storage GB (migration 051)
+	storage_free varchar(10) NULL,                        -- extinfo[14]: free external storage GB (migration 051)
+	madid varchar(64) NULL,                               -- Android advertising id / iOS IDFA, never hashed; NULL when not permitted (migration 051)
 	created_at timestamptz DEFAULT now() NOT NULL,
 	updated_at timestamptz DEFAULT now() NOT NULL,
 	CONSTRAINT meta_identity_pkey PRIMARY KEY (user_id),
@@ -2021,3 +2030,17 @@ ALTER TABLE clockyn_dev.meta_event_log ADD COLUMN IF NOT EXISTS updated_at      
 ALTER TABLE clockyn_dev.company_milestone DROP CONSTRAINT IF EXISTS company_milestone_milestone_check;
 ALTER TABLE clockyn_dev.company_milestone ADD CONSTRAINT company_milestone_milestone_check
     CHECK (milestone IN ('company_created', 'company_activated', 'first_punch_in'));
+
+-- ─── ALTER: meta_identity extra extinfo fields + madid (migration 051; run once on existing databases) ─────────────────────────────────
+-- Adds the missing extinfo positions (7-14: timezone_abbr, carrier, screen dims, CPU, storage) and madid so that milestone events
+-- (CompleteRegistration / CompanyActivated / FirstPunchIn) can be sent to Meta with real device context.
+-- All columns are NULL; existing rows are unchanged; companion: router/meta_identity.py + services/meta_capi.py.
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS timezone_abbr  varchar(20) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS carrier        varchar(50) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS screen_width   varchar(10) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS screen_height  varchar(10) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS screen_density varchar(10) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS cpu_cores      varchar(5)  NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS storage_total  varchar(10) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS storage_free   varchar(10) NULL;
+ALTER TABLE clockyn_dev.meta_identity ADD COLUMN IF NOT EXISTS madid          varchar(64) NULL;

@@ -212,6 +212,14 @@ def build_extinfo(identity: Dict[str, Any], package: str) -> List[str]:
     row[4] = identity.get("os_version") or ""
     row[5] = identity.get("device_model") or ""
     row[6] = identity.get("locale") or ""
+    row[7] = identity.get("timezone_abbr") or ""
+    row[8] = identity.get("carrier") or ""
+    row[9] = identity.get("screen_width") or ""
+    row[10] = identity.get("screen_height") or ""
+    row[11] = identity.get("screen_density") or ""
+    row[12] = identity.get("cpu_cores") or ""
+    row[13] = identity.get("storage_total") or ""
+    row[14] = identity.get("storage_free") or ""
     row[15] = identity.get("timezone") or ""
     return [str(item) for item in row]
 
@@ -271,6 +279,7 @@ class SendResult:
     error: Optional[str] = None
     fbtrace_id: Optional[str] = None
     http_status: Optional[int] = None
+    raw_response: Optional[str] = None    # full scrubbed response body from Meta (stored in meta_response_json)
 
 
 def _scrub(text: str, settings: Settings) -> str:
@@ -287,6 +296,7 @@ def send_to_meta(body: Dict[str, Any], settings: Settings, transport: Optional[h
             response = client.post(events_url(settings), json=body)
     except Exception as exc:
         return SendResult(False, True, _scrub("network: %s: %s" % (type(exc).__name__, exc), settings))
+    raw = _scrub(response.text, settings)[:4000]
     try:
         data = response.json()
         if not isinstance(data, dict):
@@ -301,14 +311,14 @@ def send_to_meta(body: Dict[str, Any], settings: Settings, transport: Optional[h
         trace = error.get("fbtrace_id") or trace
         message = "HTTP %s code %s subcode %s: %s" % (status, code, error.get("error_subcode"), error.get("message"))
         retry = status >= 500 or status == 429 or code in RETRYABLE_CODES
-        return SendResult(False, retry, _scrub(message, settings), trace, status)
+        return SendResult(False, retry, _scrub(message, settings), trace, status, raw)
     if status >= 500 or status == 429:
-        return SendResult(False, True, _scrub("HTTP %s: %s" % (status, response.text), settings), trace, status)
+        return SendResult(False, True, _scrub("HTTP %s: %s" % (status, response.text), settings), trace, status, raw)
     if status >= 400:
-        return SendResult(False, False, _scrub("HTTP %s: %s" % (status, response.text), settings), trace, status)
+        return SendResult(False, False, _scrub("HTTP %s: %s" % (status, response.text), settings), trace, status, raw)
     if data.get("events_received") == 0:
-        return SendResult(False, False, _scrub("Meta received 0 events: %s" % (data.get("messages"),), settings), trace, status)
-    return SendResult(True, False, None, trace, status)
+        return SendResult(False, False, _scrub("Meta received 0 events: %s" % (data.get("messages"),), settings), trace, status, raw)
+    return SendResult(True, False, None, trace, status, raw)
 
 
 def backoff_seconds(attempts_done: int) -> int:
@@ -486,12 +496,15 @@ def process_event(event_key: str, transport: Optional[httpx.BaseTransport] = Non
         body = build_request_body(build_event(ctx, dict(identity), settings, contact), settings)
         result = send_to_meta(body, settings, transport=transport)
         if result.ok:
-            _finish(conn, row["id"], status="sent", attempts=attempts, error=None, fbtrace_id=result.fbtrace_id)
+            _finish(conn, row["id"], status="sent", attempts=attempts, error=None,
+                    fbtrace_id=result.fbtrace_id, http_status=result.http_status,
+                    meta_response_json=result.raw_response)
             logger.info("meta_capi: %s sent (fbtrace_id %s)", event_key, result.fbtrace_id)
             return "sent"
         give_up = (not result.retryable) or attempts >= MAX_ATTEMPTS
-        _finish(conn, row["id"], status="failed", attempts=attempts, error=result.error, fbtrace_id=result.fbtrace_id,
-                retry_in=None if give_up else backoff_seconds(attempts))
+        _finish(conn, row["id"], status="failed", attempts=attempts, error=result.error,
+                fbtrace_id=result.fbtrace_id, retry_in=None if give_up else backoff_seconds(attempts),
+                http_status=result.http_status, meta_response_json=result.raw_response)
         logger.warning("meta_capi: %s failed (attempt %s, %s): %s", event_key, attempts,
                        "gave up" if give_up else "will retry", result.error)
         return "failed"
@@ -542,24 +555,33 @@ def _milestone_event_key(org_id: str, milestone: str) -> str:
     return f"{milestone}:{org_id}"
 
 
-def build_milestone_event(org_id: str, milestone: str, settings: Settings, event_time: int) -> Dict[str, Any]:
-    """Minimal CAPI event for a company-level milestone. No personal data: only a hashed org_id as external_id.
-    action_source is 'app' (the milestone originates from app use); app_data uses safe defaults (ATT off)."""
+def build_milestone_event(org_id: str, milestone: str, settings: Settings, event_time: int,
+                          identity: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """CAPI event for a company-level milestone. Uses the company owner's meta_identity for app_data/user_data
+    when available. No personal data: only a hashed org_id as external_id, plus madid (never hashed) if permitted."""
+    from utils import branding
     user_data: Dict[str, Any] = {}
     ext = hash_external_id(org_id)
     if ext:
         user_data["external_id"] = [ext]
+    if identity:
+        madid = (identity.get("madid") or "").strip()
+        if madid:
+            user_data["madid"] = madid
+        app_data: Dict[str, Any] = {
+            "advertiser_tracking_enabled": 1 if identity.get("tracking_enabled") else 0,
+            "application_tracking_enabled": 1,
+            "extinfo": build_extinfo(identity, branding.app_id()),
+        }
+    else:
+        app_data = {"advertiser_tracking_enabled": 0, "application_tracking_enabled": 1, "extinfo": [""] * 16}
     return {
         "event_name": MILESTONE_EVENT_MAP[milestone],
         "event_time": event_time,
         "event_id": _milestone_event_key(org_id, milestone),
         "action_source": "app",
         "user_data": user_data,
-        "app_data": {
-            "advertiser_tracking_enabled": 0,
-            "application_tracking_enabled": 1,
-            "extinfo": [""] * 16,
-        },
+        "app_data": app_data,
     }
 
 
@@ -627,23 +649,30 @@ def process_milestone_event(event_key: str, transport: Optional[httpx.BaseTransp
             _finish(conn, row["id"], status="failed", attempts=attempts, fbtrace_id=None,
                     error="event older than 6.5 days: Meta no longer accepts it")
             return "failed"
-        import json as _json
-        event = build_milestone_event(row["org_id"], milestone, settings, event_time)
+        # Look up the company owner's device identity (org_id = owner user_id in this schema).
+        # If no identity found yet (app hasn't called /attribution/meta-identity), retry in 2 min.
+        cursor.execute("SELECT * FROM meta_identity WHERE user_id = %s", (row["org_id"],))
+        identity_row = cursor.fetchone()
+        if identity_row is None:
+            _finish(conn, row["id"], status="failed", attempts=attempts, fbtrace_id=None,
+                    error=SKIP_NO_IDENTITY,
+                    retry_in=None if attempts >= MAX_ATTEMPTS else min(120, backoff_seconds(attempts)))
+            logger.warning("meta_capi: %s no meta_identity for org %s (attempt %s)", event_key, row["org_id"], attempts)
+            return "failed"
+        event = build_milestone_event(row["org_id"], milestone, settings, event_time, dict(identity_row))
         body = build_request_body(event, settings)
         result = send_to_meta(body, settings, transport=transport)
-        meta_resp = _json.dumps({"fbtrace_id": result.fbtrace_id, "http_status": result.http_status,
-                                 "error": result.error})
         if result.ok:
             _finish(conn, row["id"], status="sent", attempts=attempts, error=None,
                     fbtrace_id=result.fbtrace_id, http_status=result.http_status,
-                    meta_response_json=meta_resp)
+                    meta_response_json=result.raw_response)
             logger.info("meta_capi: %s sent (fbtrace_id %s)", event_key, result.fbtrace_id)
             return "sent"
         give_up = (not result.retryable) or attempts >= MAX_ATTEMPTS
         _finish(conn, row["id"], status="failed", attempts=attempts, error=result.error,
                 fbtrace_id=result.fbtrace_id,
                 retry_in=None if give_up else backoff_seconds(attempts),
-                http_status=result.http_status, meta_response_json=meta_resp)
+                http_status=result.http_status, meta_response_json=result.raw_response)
         logger.warning("meta_capi: %s failed (attempt %s, %s): %s", event_key, attempts,
                        "gave up" if give_up else "will retry", result.error)
         return "failed"

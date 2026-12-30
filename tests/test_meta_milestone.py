@@ -97,8 +97,25 @@ class FakeLog:
         return row
 
 
-def _make_fake_db(log: FakeLog):
-    """Patch get_db_connection / return_connection with a fake that drives FakeLog."""
+_DEFAULT_IDENTITY = {
+    "user_id": "org-1", "anon_id": "anon-abc", "platform": "android", "app_version": "2.1.0",
+    "os_version": "14", "device_model": "Pixel 7", "locale": "en_IN", "timezone": "Asia/Kolkata",
+    "tracking_enabled": True, "madid": "aaaabbbb-cccc-dddd-eeee-ffffgggghhh",
+    "timezone_abbr": "IST", "carrier": "Jio", "screen_width": "1080", "screen_height": "2400",
+    "screen_density": "420", "cpu_cores": "8", "storage_total": "32", "storage_free": "12",
+}
+
+
+_IDENTITY_DEFAULT = object()   # sentinel: use _DEFAULT_IDENTITY
+
+
+def _make_fake_db(log: FakeLog, identity=_IDENTITY_DEFAULT):
+    """Patch get_db_connection / return_connection with a fake that drives FakeLog.
+    `identity` = what to return for SELECT * FROM meta_identity queries.
+    Pass identity=None to simulate "no row found"; omit for the default test identity."""
+    if identity is _IDENTITY_DEFAULT:
+        identity = dict(_DEFAULT_IDENTITY)
+
     class FakeCursor:
         def __init__(self):
             self._rows: List[Dict] = []
@@ -144,6 +161,9 @@ def _make_fake_db(log: FakeLog):
                               if r["status"] in ("pending", "failed") and
                               (r.get("next_attempt_at") is None or r["next_attempt_at"] <= datetime.now(timezone.utc))
                               ][:limit]
+            elif "FROM meta_identity WHERE user_id" in s:
+                if identity is not None:
+                    self._rows = [dict(identity)]
 
         def fetchone(self):
             return self._rows.pop(0) if self._rows else None
@@ -335,7 +355,7 @@ def test_process_milestone_event_failed_retryable_then_sent(monkeypatch):
 def test_process_milestone_event_not_configured_releases(monkeypatch):
     monkeypatch.delenv("META_PIXEL_ID")
     log = FakeLog()
-    conn = _make_fake_db(log)
+    conn = _make_fake_db(log, identity=None)   # identity not needed; function returns before the query
     monkeypatch.setattr(M, "get_db_connection", lambda: conn)
     monkeypatch.setattr(M, "return_connection", lambda c: None)
     # manually insert a pending row (bypass record_milestone_event's skip)
@@ -491,3 +511,103 @@ def test_capi_failure_never_breaks_milestone(monkeypatch):
         raised.append(e)
 
     assert not raised   # _schedule_capi swallows the RuntimeError
+
+
+# ── identity-aware extinfo / madid ──────────────────────────────────────────────────────────────────────────────────────
+def test_build_milestone_event_with_identity_populates_extinfo():
+    s = M.get_settings()
+    identity = {
+        "platform": "android", "app_version": "2.0.0", "os_version": "13",
+        "device_model": "Samsung S22", "locale": "en_IN", "timezone": "Asia/Kolkata",
+        "tracking_enabled": True, "madid": "test-madid-uuid",
+        "timezone_abbr": "IST", "carrier": "Airtel", "screen_width": "1080",
+        "screen_height": "2340", "screen_density": "480", "cpu_cores": "8",
+        "storage_total": "64", "storage_free": "20",
+    }
+    ev = M.build_milestone_event("org-123", "company_activated", s, 1_700_000_000, identity)
+    ei = ev["app_data"]["extinfo"]
+    assert len(ei) == 16
+    assert ei[0] == "a2"               # Android
+    assert ei[4] == "13"               # os_version
+    assert ei[6] == "en_IN"            # locale
+    assert ei[7] == "IST"              # timezone_abbr
+    assert ei[8] == "Airtel"           # carrier
+    assert ei[9] == "1080"             # screen_width
+    assert ei[10] == "2340"            # screen_height
+    assert ei[11] == "480"             # screen_density
+    assert ei[12] == "8"               # cpu_cores
+    assert ei[13] == "64"              # storage_total
+    assert ei[14] == "20"              # storage_free
+    assert ei[15] == "Asia/Kolkata"    # timezone (full name)
+    assert ev["app_data"]["advertiser_tracking_enabled"] == 1
+    assert ev["user_data"]["madid"] == "test-madid-uuid"
+
+
+def test_build_milestone_event_ios_platform():
+    s = M.get_settings()
+    ev = M.build_milestone_event("org-x", "company_created", s, 0, {"platform": "ios", "tracking_enabled": False})
+    assert ev["app_data"]["extinfo"][0] == "i2"
+    assert ev["app_data"]["advertiser_tracking_enabled"] == 0
+
+
+def test_build_milestone_event_no_madid_when_absent():
+    s = M.get_settings()
+    ev = M.build_milestone_event("org-x", "company_created", s, 0, {"platform": "android"})
+    assert "madid" not in ev["user_data"]
+
+
+def test_process_milestone_event_no_identity_marks_failed_with_retry(monkeypatch):
+    """When meta_identity is not found yet, the event should fail with a retry scheduled."""
+    log = FakeLog()
+    conn = _make_fake_db(log, identity=None)   # simulate no identity row in DB
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-new", "company_created")
+
+    result = M.process_milestone_event("company_created:org-new")
+    assert result == "failed"
+    row = log.rows["company_created:org-new"]
+    assert row["status"] == "failed"
+    assert row["last_error"] == M.SKIP_NO_IDENTITY
+    assert row["next_attempt_at"] is not None   # retry scheduled (not gave up)
+
+
+def test_process_milestone_event_uses_identity_from_db(monkeypatch):
+    """The identity looked up from meta_identity is passed to build_milestone_event."""
+    log = FakeLog()
+    identity = dict(_DEFAULT_IDENTITY)
+    identity["platform"] = "ios"
+    identity["tracking_enabled"] = True
+    conn = _make_fake_db(log, identity=identity)
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-1", "first_punch_in")
+
+    graph = Graph(OK_RESPONSE)
+    M.process_milestone_event("first_punch_in:org-1",
+                              transport=httpx.MockTransport(graph.handle_request))
+    body = json.loads(graph.requests[0].content)
+    ei = body["data"][0]["app_data"]["extinfo"]
+    assert ei[0] == "i2"           # iOS platform from identity
+    assert ei[8] == "Jio"          # carrier from _DEFAULT_IDENTITY
+    assert body["data"][0]["app_data"]["advertiser_tracking_enabled"] == 1
+
+
+def test_process_milestone_event_meta_response_stores_raw_body(monkeypatch):
+    """meta_response_json stores the raw body from Meta, not a summary."""
+    log = FakeLog()
+    conn = _make_fake_db(log)
+    monkeypatch.setattr(M, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(M, "return_connection", lambda c: None)
+    M.record_milestone_event("org-1", "company_activated")
+
+    M.process_milestone_event("company_activated:org-1",
+                              transport=httpx.MockTransport(Graph(OK_RESPONSE).handle_request))
+    row = log.rows["company_activated:org-1"]
+    assert row["status"] == "sent"
+    # meta_response_json is now the raw response body, not a hand-built dict
+    raw = row["meta_response_json"]
+    assert raw is not None
+    parsed = json.loads(raw)
+    assert parsed.get("events_received") == 1
+    assert parsed.get("fbtrace_id") == "TRACE1"
