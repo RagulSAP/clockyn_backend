@@ -399,7 +399,7 @@ def build_audience_query(audience_role: str, filters: Any, today: date, mode: st
     if f["org_status"] == "active":
         org_where.append(("COALESCE(o.status, 1) = 1", []))
     elif f["org_status"] == "inactive":
-        org_where.append(("COALESCE(o.status, 1) <> 1", []))
+        org_where.append(("COALESCE(o.status, 1) NOT IN (1, 2)", []))   # 0 only: a soft-deleted organisation (2) is never messaged
     if "states" in f:
         org_where.append(_geo_condition(STATE_KEY, STATE_KEY, f["states"]))
     if "districts" in f:
@@ -485,7 +485,7 @@ def build_audience_query(audience_role: str, filters: Any, today: date, mode: st
         rec_parts.append(f"SELECT {rec_cols} FROM org g JOIN users u ON u.parent_id = g.org_id AND u.role_id = ANY(%s)")
         rec_params.append(staff_roles)
 
-    rec_where.append(("(r.user_status = 1 OR (r.org_status <> 1 AND r.user_status = 0))", []))
+    rec_where.append(("(r.user_status = 1 OR (r.org_status NOT IN (1, 2) AND r.user_status = 0))", []))
     if "platforms" in f:
         rec_where.append(("EXISTS (SELECT 1 FROM user_push_tokens t WHERE t.user_id = r.user_id AND lower(t.platform) = ANY(%s))",
                           [f["platforms"]]))

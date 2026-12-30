@@ -589,7 +589,11 @@ async def admin_register_json(data: AdminRegisterRequest, device_token: str = No
         except Exception:
             conn.rollback()
             logger.warning("Referral code not created at registration for org %s (it is created on first view)", org_id, exc_info=True)
- 
+
+        # company_created milestone → server-side Meta CAPI CompleteRegistration (best-effort, never raises)
+        from core_functions import company_milestones
+        company_milestones.record_company_created(conn, cursor, org_id)
+
         # Get org logo URL if exists
         from ml.s3 import get_org_logo_url
         logo_url = get_org_logo_url(org_id)

@@ -102,6 +102,15 @@ SKIP_NO_IDENTITY = "no_meta_identity"
 SKIP_ZERO_VALUE = "zero_value"
 SKIP_ACCOUNT_DELETED = "account_deleted"
 
+# Milestone → Meta event name (must stay in sync with the company_milestone CHECK constraint)
+MILESTONE_EVENT_MAP: Dict[str, str] = {
+    "company_created":   "CompleteRegistration",
+    "company_activated": "CompanyActivated",
+    "first_punch_in":    "FirstPunchIn",
+}
+_EVENT_TO_MILESTONE: Dict[str, str] = {v: k for k, v in MILESTONE_EVENT_MAP.items()}
+_MILESTONE_EVENTS: frozenset = frozenset(MILESTONE_EVENT_MAP.values())
+
 
 # ═══════════════════════════════ 1. settings ═══════════════════════════════
 def _flag_on(raw: Optional[str]) -> bool:
@@ -398,27 +407,34 @@ def _claim(cursor, event_key: str) -> Optional[Dict[str, Any]]:
     cursor.execute(
         """UPDATE meta_event_log SET next_attempt_at = now() + (%s * interval '1 second')
            WHERE id = (SELECT id FROM meta_event_log WHERE event_key = %s AND """ + _DUE + """ FOR UPDATE SKIP LOCKED)
-           RETURNING id, event_key, order_id, user_id, org_id, value, currency, status, attempts, created_at""",
+           RETURNING id, event_key, event_name, order_id, user_id, org_id, value, currency, status, attempts, created_at""",
         (LEASE_SECONDS, event_key),
     )
     return cursor.fetchone()
 
 
 def _finish(conn, row_id: int, *, status: str, attempts: int, error: Optional[str], fbtrace_id: Optional[str],
-            retry_in: Optional[int] = None) -> None:
+            retry_in: Optional[int] = None, http_status: Optional[int] = None,
+            meta_response_json: Optional[str] = None) -> None:
     cursor = _cursor(conn)
     if status == "sent":
         cursor.execute(
-            "UPDATE meta_event_log SET status = 'sent', attempts = %s, fbtrace_id = %s, last_error = NULL, next_attempt_at = NULL, "
-            "sent_at = now() WHERE id = %s", (attempts, fbtrace_id, row_id))
+            "UPDATE meta_event_log SET status = 'sent', attempts = %s, fbtrace_id = %s, last_error = NULL, "
+            "next_attempt_at = NULL, sent_at = now(), updated_at = now(), "
+            "http_status = %s, meta_response_json = %s::jsonb WHERE id = %s",
+            (attempts, fbtrace_id, http_status, meta_response_json, row_id))
     elif status == "skipped":
         cursor.execute(
-            "UPDATE meta_event_log SET status = 'skipped', last_error = %s, next_attempt_at = NULL WHERE id = %s", (error, row_id))
+            "UPDATE meta_event_log SET status = 'skipped', last_error = %s, next_attempt_at = NULL, updated_at = now() "
+            "WHERE id = %s", (error, row_id))
     else:
         cursor.execute(
-            "UPDATE meta_event_log SET status = 'failed', attempts = %s, last_error = %s, fbtrace_id = COALESCE(%s, fbtrace_id), "
-            "next_attempt_at = CASE WHEN %s::int IS NULL THEN NULL ELSE now() + (%s::int * interval '1 second') END WHERE id = %s",
-            (attempts, error, fbtrace_id, retry_in, retry_in, row_id))
+            "UPDATE meta_event_log SET status = 'failed', attempts = %s, last_error = %s, "
+            "fbtrace_id = COALESCE(%s, fbtrace_id), updated_at = now(), "
+            "http_status = %s, meta_response_json = %s::jsonb, "
+            "next_attempt_at = CASE WHEN %s::int IS NULL THEN NULL ELSE now() + (%s::int * interval '1 second') END "
+            "WHERE id = %s",
+            (attempts, error, fbtrace_id, http_status, meta_response_json, retry_in, retry_in, row_id))
     conn.commit()
 
 
@@ -521,7 +537,154 @@ def schedule_purchase(razorpay_order_id: str, force: bool = False) -> bool:
         return False
 
 
-# ═══════════════════════════════ 7. retry tick ═══════════════════════════════
+# ═══════════════════════════════ 7. milestone events ════════════════════════════════
+def _milestone_event_key(org_id: str, milestone: str) -> str:
+    return f"{milestone}:{org_id}"
+
+
+def build_milestone_event(org_id: str, milestone: str, settings: Settings, event_time: int) -> Dict[str, Any]:
+    """Minimal CAPI event for a company-level milestone. No personal data: only a hashed org_id as external_id.
+    action_source is 'app' (the milestone originates from app use); app_data uses safe defaults (ATT off)."""
+    user_data: Dict[str, Any] = {}
+    ext = hash_external_id(org_id)
+    if ext:
+        user_data["external_id"] = [ext]
+    return {
+        "event_name": MILESTONE_EVENT_MAP[milestone],
+        "event_time": event_time,
+        "event_id": _milestone_event_key(org_id, milestone),
+        "action_source": "app",
+        "user_data": user_data,
+        "app_data": {
+            "advertiser_tracking_enabled": 0,
+            "application_tracking_enabled": 1,
+            "extinfo": [""] * 16,
+        },
+    }
+
+
+def record_milestone_event(org_id: str, milestone: str, settings: Optional[Settings] = None) -> Optional[str]:
+    """Write the meta_event_log row for a company milestone (own connection, own transaction).
+    Returns the event_key (also when the row already existed) or None on a programming error.
+    INSERT ... ON CONFLICT DO NOTHING: exactly one row per milestone per company, however many calls race."""
+    import json as _json
+    settings = settings or get_settings()
+    if milestone not in MILESTONE_EVENT_MAP:
+        logger.warning("meta_capi: unknown milestone %r; not logged", milestone)
+        return None
+    event_key = _milestone_event_key(org_id, milestone)
+    skip = None if settings.enabled else SKIP_NOT_CONFIGURED
+    event_time = int(datetime.now(timezone.utc).timestamp())
+    payload: Optional[str] = None
+    if settings.enabled:
+        payload = _json.dumps({"data": [build_milestone_event(org_id, milestone, settings, event_time)]})
+    conn = get_db_connection()
+    try:
+        cursor = _cursor(conn)
+        cursor.execute(
+            """INSERT INTO meta_event_log
+                 (event_key, event_name, org_id, status, last_error, test_event, payload_json, updated_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, now())
+               ON CONFLICT (event_key) DO NOTHING""",
+            (event_key, MILESTONE_EVENT_MAP[milestone], org_id,
+             "skipped" if skip else "pending", skip,
+             bool(settings.test_event_code), payload),
+        )
+        conn.commit()
+        return event_key
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        return_connection(conn)
+
+
+def process_milestone_event(event_key: str, transport: Optional[httpx.BaseTransport] = None) -> Optional[str]:
+    """Send one logged milestone event if it is due. Returns the new status or None when nothing was done.
+    Never raises."""
+    conn = None
+    try:
+        settings = get_settings()
+        conn = get_db_connection()
+        cursor = _cursor(conn)
+        row = _claim(cursor, event_key)
+        conn.commit()
+        if not row:
+            return None
+        if not settings.enabled:
+            _release(conn, row["id"], 3600)
+            return None
+        milestone = _EVENT_TO_MILESTONE.get(row.get("event_name", ""))
+        if not milestone or not row.get("org_id"):
+            _finish(conn, row["id"], status="skipped", attempts=1, error="unknown_milestone", fbtrace_id=None)
+            return "skipped"
+        attempts = int(row.get("attempts") or 0) + 1
+        event_time = _to_epoch(row.get("created_at"))
+        if datetime.now(timezone.utc).timestamp() - event_time > MAX_EVENT_AGE.total_seconds():
+            _finish(conn, row["id"], status="failed", attempts=attempts, fbtrace_id=None,
+                    error="event older than 6.5 days: Meta no longer accepts it")
+            return "failed"
+        import json as _json
+        event = build_milestone_event(row["org_id"], milestone, settings, event_time)
+        body = build_request_body(event, settings)
+        result = send_to_meta(body, settings, transport=transport)
+        meta_resp = _json.dumps({"fbtrace_id": result.fbtrace_id, "http_status": result.http_status,
+                                 "error": result.error})
+        if result.ok:
+            _finish(conn, row["id"], status="sent", attempts=attempts, error=None,
+                    fbtrace_id=result.fbtrace_id, http_status=result.http_status,
+                    meta_response_json=meta_resp)
+            logger.info("meta_capi: %s sent (fbtrace_id %s)", event_key, result.fbtrace_id)
+            return "sent"
+        give_up = (not result.retryable) or attempts >= MAX_ATTEMPTS
+        _finish(conn, row["id"], status="failed", attempts=attempts, error=result.error,
+                fbtrace_id=result.fbtrace_id,
+                retry_in=None if give_up else backoff_seconds(attempts),
+                http_status=result.http_status, meta_response_json=meta_resp)
+        logger.warning("meta_capi: %s failed (attempt %s, %s): %s", event_key, attempts,
+                       "gave up" if give_up else "will retry", result.error)
+        return "failed"
+    except Exception:
+        logger.exception("meta_capi: processing milestone %s failed", event_key)
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return None
+    finally:
+        if conn is not None:
+            return_connection(conn)
+
+
+def _record_and_send_milestone(org_id: str, milestone: str) -> None:
+    """Body of the milestone background thread. Never raises."""
+    try:
+        key = record_milestone_event(org_id, milestone)
+        if key:
+            process_milestone_event(key)
+    except Exception:
+        logger.exception("meta_capi: could not record/send milestone %s for org %s", milestone, org_id)
+
+
+def schedule_milestone(org_id: str, milestone: str, force: bool = False) -> bool:
+    """Called after a milestone is claimed. Starts a daemon thread; never raises, never blocks.
+    A no-op under pytest unless `force` (tests that reach a database pass force=True)."""
+    try:
+        if not org_id or milestone not in MILESTONE_EVENT_MAP or (_under_pytest() and not force):
+            return False
+        threading.Thread(target=_record_and_send_milestone, args=(org_id, milestone),
+                         name=f"meta-milestone-{milestone}", daemon=True).start()
+        return True
+    except Exception:
+        logger.exception("meta_capi: could not start the sender for milestone %s org %s", milestone, org_id)
+        return False
+
+
+# ═══════════════════════════════ 8. retry tick ═══════════════════════════════
 def reconcile_missing() -> int:
     """Record activated orders (last 48 h, older than 2 minutes) that have no log row: the hook never ran (crash, restart). Returns how many."""
     conn = get_db_connection()
@@ -557,13 +720,19 @@ def tick(transport: Optional[httpx.BaseTransport] = None) -> Dict[str, int]:
         conn = get_db_connection()
         try:
             cursor = _cursor(conn)
-            cursor.execute("SELECT event_key FROM meta_event_log WHERE " + _DUE + " ORDER BY id LIMIT %s", (TICK_BATCH,))
-            keys = [r["event_key"] for r in cursor.fetchall()]
+            cursor.execute(
+                "SELECT event_key, event_name FROM meta_event_log WHERE " + _DUE + " ORDER BY id LIMIT %s",
+                (TICK_BATCH,),
+            )
+            rows = [(r["event_key"], r["event_name"]) for r in cursor.fetchall()]
             conn.rollback()
         finally:
             return_connection(conn)
-        for key in keys:
-            status = process_event(key, transport=transport)
+        for key, name in rows:
+            if name in _MILESTONE_EVENTS:
+                status = process_milestone_event(key, transport=transport)
+            else:
+                status = process_event(key, transport=transport)
             if status in out:
                 out[status] += 1
     except Exception:

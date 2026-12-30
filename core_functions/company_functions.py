@@ -439,11 +439,13 @@ async def get_deletion_requests():
 
 
 async def delete_organization(org_id: str, changed_by: str = ""):
-    """Console > Organizations > Delete: removes the organisation COMPLETELY (rows gone, not just switched off), staff included, so every
-    app token of its owner, managers and staff stops working and their apps sign out on the next request.
-    The owner's only organisation: the same complete deletion as `delete_user_account` (the owner's own login goes too, in either
-    ACCOUNT_DELETE_ANONYMISE mode). One of several organisations of the same owner: only that organisation and its staff go; the owner
-    and the other organisations stay (hard-delete mode only; with ACCOUNT_DELETE_ANONYMISE on that case is refused, nothing is changed)."""
+    """Console > Organizations > Delete > Hard delete: removes the organisation COMPLETELY and for good (rows gone, not just switched off), staff,
+    billing (subscription, orders, payments, invoices), milestones and every other row included, so every app token of its owner, managers
+    and staff stops working and their apps sign out on the next request. It does not depend on ACCOUNT_DELETE_ANONYMISE (that setting is for
+    the app-side account deletion, which keeps billing records).
+    The owner's only organisation: the owner's own login goes too. One of several organisations of the same owner: only that organisation
+    and its staff go; the owner and the other organisations stay. Everything runs in ONE transaction. The soft delete (reversible) is
+    `gen_dashboard_functions.soft_delete_organization`."""
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     try:
@@ -467,32 +469,32 @@ async def delete_organization(org_id: str, changed_by: str = ""):
         cursor.close()
         return_connection(conn)
 
-    logger.warning("organization delete: org=%s owner=%s by=%s", org_id, owner, (changed_by or "")[:60])
-    if owner and len(siblings) <= 1:
-        result = await delete_user_account(owner)
-    else:
-        if account_delete_anonymises():
-            raise HTTPException(status_code=400, detail="This owner has more than one organization; deleting just one of them is not supported while ACCOUNT_DELETE_ANONYMISE is on.")
-        conn = get_db_connection()
-        cursor = conn.cursor(cursor_factory=RealDictCursor)
-        try:
+    logger.warning("organization hard delete: org=%s owner=%s by=%s", org_id, owner, (changed_by or "")[:60])
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        if owner and len(siblings) <= 1:
+            # the owner's only organisation: the owner's own login goes too
+            face_user_ids = _hard_delete_account(cursor, owner, purge_residue=True)
+        else:
             from core_functions import referral_functions
             referral_functions.delete_org_referral_data(cursor, [org_id])
             face_user_ids = _hard_delete_org(cursor, org_id)
-            conn.commit()
-        except HTTPException:
-            conn.rollback()
-            raise
-        except Exception:
-            conn.rollback()
-            logger.exception("organization delete failed")
-            raise HTTPException(status_code=500, detail="Failed to delete organization")
-        finally:
-            cursor.close()
-            return_connection(conn)
-        for face_user_id in face_user_ids:         # best effort, never raises (failures are logged)
-            data_lifecycle.remove_face_data(face_user_id)
-        result = {"success": True, "message": "Organization and all its data deleted successfully"}
+            _purge_org_residue(cursor, [org_id], face_user_ids)
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        logger.exception("organization delete failed")
+        raise HTTPException(status_code=500, detail="Failed to delete organization")
+    finally:
+        cursor.close()
+        return_connection(conn)
+    for face_user_id in face_user_ids:         # best effort, never raises (failures are logged)
+        data_lifecycle.remove_face_data(face_user_id)
+    result = {"success": True, "message": "Organization and all its data deleted successfully"}
 
     # staff with a live push / SSE session are signed out at once (best effort; their tokens are already refused)
     try:
@@ -580,6 +582,67 @@ def _hard_delete_org(cursor, org_id: str) -> List[str]:
     return [s['user_id'] for s in staff_users]
 
 
+# What `_hard_delete_org` does not clear. Used ONLY by the Console's "Hard delete" (Organizations page), which promises that nothing of the
+# organisation is left: billing (subscription, orders, payments, invoices, the free trial), the company milestones, the Meta event log, chat,
+# announcements, app events and the rest. The app-side account deletion keeps billing records on purpose and does not call this.
+# Every table that has an org_id column must be listed here or in `_hard_delete_org`: tests/test_soft_delete_organization_pg.py scans the
+# whole schema and fails when a table is missing, so a new table cannot be forgotten.
+_ORG_RESIDUE_TABLES = (
+    "advance_details", "announcement", "app_event", "assigned_incentives", "assigned_wages", "attendance", "attendance_rule",
+    "broadcast_recipient", "carry_forward_requests", "company_milestone", "email_log", "face_attempt_log", "free_trial",
+    "gen_invoices", "gen_orders", "gen_payments", '"group"', "live_chat_message", "live_chat_thread", "manager_assignments",
+    "meta_event_log", "org_allowance_rate", "org_holidays", "org_off_days", "payroll", "requests", "salary_payments",
+    "staff_location_logs", "subscription", "support_video_view", "travel_bill_expenses", "odometer_readings",
+)
+_USER_RESIDUE_TABLES = ("install_attribution", "meta_identity", "user_push_tokens")      # keyed by user_id only
+
+
+def _purge_org_residue(cursor, org_ids: List[str], user_ids: List[str]) -> None:
+    """Deletes the rows of the organisations `org_ids` and of the people `user_ids` that `_hard_delete_org` leaves behind (see above).
+    The caller owns the transaction. Table names are constants of this module, never request data."""
+    if org_ids:
+        cursor.execute(
+            "DELETE FROM announcement_recipients WHERE announcement_id IN (SELECT announcement_id FROM announcement WHERE org_id = ANY(%s))",
+            (list(org_ids),))
+        cursor.execute("DELETE FROM leave_dates WHERE request_id IN (SELECT request_id FROM requests WHERE org_id = ANY(%s))", (list(org_ids),))
+        for table in _ORG_RESIDUE_TABLES:
+            cursor.execute(f"DELETE FROM {table} WHERE org_id = ANY(%s)", (list(org_ids),))
+    if user_ids:
+        cursor.execute("DELETE FROM announcement_recipients WHERE user_id = ANY(%s)", (list(user_ids),))
+        for table in _USER_RESIDUE_TABLES:
+            cursor.execute(f"DELETE FROM {table} WHERE user_id = ANY(%s)", (list(user_ids),))
+
+
+def _hard_delete_account(cursor, user_id: str, purge_residue: bool = False) -> List[str]:
+    """The complete deletion of an owner's account inside the caller's transaction: every organisation of the owner (with its staff and data),
+    the referral rows, the owner's own rows, and the pending deletion request marked `deleted`. `purge_residue` also removes billing and the
+    other rows `_hard_delete_org` leaves (the Console's Hard delete). Returns the user ids whose face data is removed after the commit."""
+    cursor.execute("SELECT org_id FROM org_info WHERE parent_id = %s", (user_id,))
+    orgs = cursor.fetchall()
+    face_user_ids = [user_id]      # whose Rekognition faces are deleted after the commit
+
+    # Refer & Earn: the organisations' referral code and rewards go with the account (never fails the deletion)
+    from core_functions import referral_functions
+    referral_functions.delete_org_referral_data(cursor, [o['org_id'] for o in orgs])
+
+    for org in orgs:
+        face_user_ids.extend(_hard_delete_org(cursor, org['org_id']))
+
+    # Delete user's own data
+    cursor.execute("DELETE FROM users_additional_info WHERE user_id = %s", (user_id,))
+    cursor.execute("DELETE FROM company_additional_info WHERE user_id = %s", (user_id,))
+    cursor.execute("DELETE FROM users WHERE user_id = %s", (user_id,))
+    if purge_residue:
+        _purge_org_residue(cursor, [o['org_id'] for o in orgs], face_user_ids)
+
+    # Mark any pending deletion request as actioned: in the SAME transaction as the deletes (one commit)
+    cursor.execute(
+        "UPDATE account_deletion_requests SET status = 'deleted', actioned_at = %s WHERE user_id = %s AND status = 'pending'",
+        (get_utc_now(), user_id)
+    )
+    return face_user_ids
+
+
 async def delete_user_account(user_id: str):
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -594,28 +657,7 @@ async def delete_user_account(user_id: str):
             data_lifecycle.finish_account_cleanup(summary)
             return {"success": True, "message": "Account deleted and personal data anonymised successfully"}
 
-        # Get all organizations owned by this user (org_info.parent_id = user_id)
-        cursor.execute("SELECT org_id FROM org_info WHERE parent_id = %s", (user_id,))
-        orgs = cursor.fetchall()
-        face_user_ids = [user_id]      # whose Rekognition faces are deleted after the commit
-
-        # Refer & Earn: the organisations' referral code and rewards go with the account (never fails the deletion)
-        from core_functions import referral_functions
-        referral_functions.delete_org_referral_data(cursor, [o['org_id'] for o in orgs])
-
-        for org in orgs:
-            face_user_ids.extend(_hard_delete_org(cursor, org['org_id']))
-        
-        # Delete user's own data
-        cursor.execute("DELETE FROM users_additional_info WHERE user_id = %s", (user_id,))
-        cursor.execute("DELETE FROM company_additional_info WHERE user_id = %s", (user_id,))
-        cursor.execute("DELETE FROM users WHERE user_id = %s", (user_id,))
-
-        # Mark any pending deletion request as actioned: in the SAME transaction as the deletes (one commit)
-        cursor.execute(
-            "UPDATE account_deletion_requests SET status = 'deleted', actioned_at = %s WHERE user_id = %s AND status = 'pending'",
-            (get_utc_now(), user_id)
-        )
+        face_user_ids = _hard_delete_account(cursor, user_id)      # every organisation of the owner, the owner's rows, the pending request
         conn.commit()
         for face_user_id in face_user_ids:         # best effort, never raises (failures are logged)
             data_lifecycle.remove_face_data(face_user_id)

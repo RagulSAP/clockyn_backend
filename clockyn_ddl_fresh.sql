@@ -1637,12 +1637,12 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.meta_identity (
 );
 CREATE TABLE IF NOT EXISTS clockyn_prod.meta_event_log (
 	id bigserial NOT NULL,
-	event_key varchar(100) NOT NULL,                      -- 'purchase:<gen_orders.id>'; also the Meta event_id
-	event_name varchar(50) NOT NULL,                      -- Purchase
-	order_id int4 NULL,                                   -- gen_orders.id
-	user_id varchar(36) NULL,                             -- NULL after the account was deleted
+	event_key varchar(100) NOT NULL,                      -- 'purchase:<gen_orders.id>' | 'company_created:<org_id>' etc.; also the Meta event_id
+	event_name varchar(50) NOT NULL,                      -- Purchase | CompleteRegistration | CompanyActivated | FirstPunchIn
+	order_id int4 NULL,                                   -- gen_orders.id (Purchase only)
+	user_id varchar(36) NULL,                             -- NULL after the account was deleted (Purchase only)
 	org_id varchar(36) NULL,
-	value numeric(12, 2) NULL,                            -- the amount WITHOUT GST (gen_invoices.base_amount)
+	value numeric(12, 2) NULL,                            -- the amount WITHOUT GST (Purchase only)
 	currency char(3) DEFAULT 'INR' NULL,
 	status varchar(10) DEFAULT 'pending' NOT NULL,
 	attempts int4 DEFAULT 0 NOT NULL,
@@ -1651,6 +1651,11 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.meta_event_log (
 	fbtrace_id varchar(100) NULL,
 	created_at timestamptz DEFAULT now() NULL,
 	sent_at timestamptz NULL,
+	payload_json jsonb NULL,                              -- the event payload sent to Meta (migration 050)
+	http_status int4 NULL,                                -- HTTP status of the last attempt (migration 050)
+	meta_response_json jsonb NULL,                        -- fbtrace_id / error from the Meta response (migration 050)
+	test_event boolean DEFAULT false NOT NULL,            -- true when test_event_code was set at record time (migration 050)
+	updated_at timestamptz DEFAULT now() NULL,            -- updated after each send attempt (migration 050)
 	CONSTRAINT meta_event_log_pkey PRIMARY KEY (id),
 	CONSTRAINT meta_event_log_event_key_key UNIQUE (event_key),
 	CONSTRAINT meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))
@@ -1668,7 +1673,7 @@ CREATE TABLE IF NOT EXISTS clockyn_prod.company_milestone (
 	milestone varchar(40) NOT NULL,
 	reached_at timestamptz DEFAULT now() NOT NULL,
 	CONSTRAINT company_milestone_pkey PRIMARY KEY (org_id, milestone),
-	CONSTRAINT company_milestone_milestone_check CHECK (milestone IN ('company_activated', 'first_punch_in'))
+	CONSTRAINT company_milestone_milestone_check CHECK (milestone IN ('company_created', 'company_activated', 'first_punch_in'))
 );
 
 -- ============================================================================

@@ -2,16 +2,25 @@ from fastapi import HTTPException
 from core_functions.db_function import get_db_connection, return_connection
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
+import logging
 import os
 from datetime import timedelta
 from utils.timezone import get_utc_now, ist_today
 
 DB_SCHEMA = os.getenv('DB_SCHEMA')
+logger = logging.getLogger(__name__)
 
 
 class OrgStatusRequest(BaseModel):
     changed_by: str  # phone number of the logged-in gen_admin
+
+
+class OrgDeleteRequest(BaseModel):
+    """Console > Organizations > Delete. `soft` (the default, reversible): the organisation is only marked deleted (org_info.status = 2) and
+    nothing is removed. `hard`: every row of the organisation is removed for good."""
+    changed_by: str
+    mode: Literal["soft", "hard"] = "soft"
 
 
 class OrgUpdateRequest(BaseModel):
@@ -90,9 +99,12 @@ async def update_org_status(org_id: str, status: int, changed_by: str):
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     try:
-        cursor.execute("SELECT org_id FROM org_info WHERE org_id = %s", (org_id,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT org_id, COALESCE(status, 1) AS org_status FROM org_info WHERE org_id = %s", (org_id,))
+        current = cursor.fetchone()
+        if not current:
             raise HTTPException(status_code=404, detail="Organization not found")
+        if current.get("org_status") == 2 and status in (0, 1):
+            raise HTTPException(status_code=400, detail="This organization is deleted. Restore it first.")
 
         # Fetch role 2 & 3 user_ids before updating, so we can force-logout them
         affected_user_ids = []
@@ -150,11 +162,105 @@ async def update_org_status(org_id: str, status: int, changed_by: str):
         return_connection(conn)
 
 
+async def soft_delete_organization(org_id: str, changed_by: str):
+    """Console > Organizations > Delete > Soft delete. NOTHING is removed: the organisation is marked deleted (org_info.status = 2) so it
+    leaves the main list and shows under the Deleted tab, and everyone in it is switched off (users.status = 0) and signed out.
+    Staff are set to 0, never 2: users.status = 2 means "staff removed by the owner" and the retention purge deletes those rows for good.
+    The owner's own login is switched off only when none of the owner's OTHER organisations is still active. `restore_organization` undoes it."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cursor.execute("SELECT org_id, parent_id, COALESCE(status, 1) AS org_status FROM org_info WHERE org_id = %s", (org_id,))
+        org = cursor.fetchone()
+        if not org:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        if org["org_status"] == 2:
+            raise HTTPException(status_code=409, detail="This organization is already deleted.")
+        owner = org["parent_id"]
+
+        cursor.execute("SELECT user_id FROM users WHERE parent_id = %s AND role_id IN (2, 3) AND status = 1", (org_id,))
+        logout_ids = [r["user_id"] for r in cursor.fetchall()]
+        cursor.execute("UPDATE users SET status = 0 WHERE parent_id = %s AND role_id IN (2, 3) AND status = 1", (org_id,))
+
+        if owner:
+            cursor.execute(
+                "SELECT 1 FROM org_info WHERE parent_id = %s AND org_id <> %s AND COALESCE(status, 1) = 1 LIMIT 1",
+                (owner, org_id),
+            )
+            if not cursor.fetchone():
+                cursor.execute("UPDATE users SET status = 0 WHERE user_id = %s AND role_id = 1 AND status = 1", (owner,))
+                logout_ids.append(owner)
+
+        cursor.execute("UPDATE org_info SET status = 2 WHERE org_id = %s", (org_id,))
+        cursor.execute(
+            f"""INSERT INTO {DB_SCHEMA}.activity_tracking (org_id, changed_by, status)
+               VALUES (%s, %s, %s)""",
+            (org_id, (changed_by or "")[:20], 2),
+        )
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        logger.exception("organization soft delete failed")
+        raise HTTPException(status_code=500, detail="Failed to delete organization")
+    finally:
+        cursor.close()
+        return_connection(conn)
+
+    logger.warning("organization soft delete: org=%s by=%s", org_id, (changed_by or "")[:60])
+    try:                                           # best effort: their tokens are already refused, this signs live sessions out at once
+        from core_functions.session_registry import force_logout_user
+        for uid in logout_ids:
+            await force_logout_user(uid)
+    except Exception:
+        logger.exception("force logout after organization soft delete failed")
+    return {"success": True, "message": "Organization deleted. You can restore it from the Deleted tab."}
+
+
+async def restore_organization(org_id: str, changed_by: str):
+    """Console > Organizations > Deleted > Restore: the organisation is active again (org_info.status = 1) and the users that the soft delete
+    switched off (status 0) can sign in again. Staff removed by their owner (status 2) stay removed. Staff who were switched off one by one
+    before the soft delete come back active too (the same as the Activate button): switch them off again if needed."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cursor.execute("SELECT org_id, parent_id, COALESCE(status, 1) AS org_status FROM org_info WHERE org_id = %s", (org_id,))
+        org = cursor.fetchone()
+        if not org:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        if org["org_status"] != 2:
+            raise HTTPException(status_code=400, detail="This organization is not deleted.")
+        cursor.execute("UPDATE users SET status = 1 WHERE parent_id = %s AND role_id IN (2, 3) AND status = 0", (org_id,))
+        if org["parent_id"]:
+            cursor.execute("UPDATE users SET status = 1 WHERE user_id = %s AND role_id = 1 AND status = 0", (org["parent_id"],))
+        cursor.execute("UPDATE org_info SET status = 1 WHERE org_id = %s", (org_id,))
+        cursor.execute(
+            f"""INSERT INTO {DB_SCHEMA}.activity_tracking (org_id, changed_by, status)
+               VALUES (%s, %s, %s)""",
+            (org_id, (changed_by or "")[:20], 1),
+        )
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        logger.exception("organization restore failed")
+        raise HTTPException(status_code=500, detail="Failed to restore organization")
+    finally:
+        cursor.close()
+        return_connection(conn)
+    logger.warning("organization restore: org=%s by=%s", org_id, (changed_by or "")[:60])
+    return {"success": True, "message": "Organization restored."}
+
+
 async def get_super_admin_stats():
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
     try:
-        cursor.execute("SELECT COUNT(*) AS cnt FROM org_info")
+        cursor.execute("SELECT COUNT(*) AS cnt FROM org_info WHERE COALESCE(status, 1) <> 2")
         total_orgs = cursor.fetchone()["cnt"]
 
         cursor.execute("SELECT COUNT(*) AS cnt FROM users WHERE status = 1")
@@ -165,7 +271,7 @@ async def get_super_admin_stats():
 
         cursor.execute("""
             SELECT COUNT(*) AS cnt FROM org_info o
-            WHERE NOT EXISTS (
+            WHERE COALESCE(o.status, 1) <> 2 AND NOT EXISTS (
                 SELECT 1 FROM subscription s
                 WHERE s.org_id = o.org_id AND s.status = 'ACTIVE'
             )
@@ -368,6 +474,7 @@ async def get_all_organizations():
             LEFT JOIN free_trial ft
                 ON ft.org_id = o.org_id
             LEFT JOIN gen_plans gp ON gp.plan_id = sub.plan_id
+            WHERE COALESCE(o.status, 1) <> 2
             GROUP BY
                 o.org_id, o.org_name, o.org_address, o.org_gst, o.state, o.district, o.pincode,
                 o.created_at, o.updated_at, o.status,
@@ -409,6 +516,73 @@ async def get_all_organizations():
         return_connection(conn)
 
 
+async def get_deleted_organizations():
+    """Console > Organizations > Deleted tab: the soft-deleted organisations (org_info.status = 2), newest deletion first, with what an
+    operator needs to decide between Restore and Delete permanently. Who and when come from the activity_tracking row of the soft delete."""
+    conn = get_db_connection()
+    cursor = conn.cursor(cursor_factory=RealDictCursor)
+    try:
+        cursor.execute("""
+            SELECT
+                o.org_id, o.org_name, o.org_address, o.org_gst, o.state, o.district, o.pincode, o.created_at,
+                u.email, u.mobile_number,
+                (SELECT COUNT(*) FROM users s
+                  WHERE s.parent_id = o.org_id AND s.role_id IN (2, 3) AND COALESCE(s.status, 1) <> 2) AS staff_count,
+                COALESCE(sub.status, 'FREE_TRIAL') AS sub_status,
+                COALESCE(gp.plan_name, 'Free Trial') AS plan_name,
+                sub.end_date,
+                COALESCE(inv.total_paid, 0) AS total_paid,
+                COALESCE(inv.payments, 0) AS payments,
+                del.deleted_at, del.deleted_by
+            FROM org_info o
+            LEFT JOIN users u ON u.user_id = o.parent_id
+            LEFT JOIN LATERAL (
+                SELECT plan_id, status, end_date FROM subscription
+                WHERE org_id = o.org_id ORDER BY created_at DESC LIMIT 1
+            ) sub ON true
+            LEFT JOIN gen_plans gp ON gp.plan_id = sub.plan_id
+            LEFT JOIN LATERAL (
+                SELECT SUM(total_amount) AS total_paid, COUNT(*) AS payments FROM gen_invoices WHERE org_id = o.org_id
+            ) inv ON true
+            LEFT JOIN LATERAL (
+                SELECT created_at AS deleted_at, changed_by AS deleted_by FROM activity_tracking
+                WHERE org_id = o.org_id AND status = 2 ORDER BY created_at DESC, id DESC LIMIT 1
+            ) del ON true
+            WHERE o.status = 2
+            ORDER BY del.deleted_at DESC NULLS LAST, o.created_at DESC
+        """)
+        rows = cursor.fetchall()
+        return [
+            {
+                "org_id":      r["org_id"],
+                "org_name":    r["org_name"],
+                "org_address": r["org_address"] or "",
+                "gst_number":  r["org_gst"] or "",
+                "state":       r["state"] or "—",
+                "district":    r["district"] or "—",
+                "pincode":     str(r["pincode"]) if r["pincode"] else "—",
+                "email":       r["email"] or "—",
+                "mobile":      r["mobile_number"] or "—",
+                "staff_count": int(r["staff_count"] or 0),
+                "sub_status":  r["sub_status"],
+                "plan_name":   r["plan_name"],
+                "plan_end":    str(r["end_date"]) if r["end_date"] else "—",
+                "total_paid":  float(r["total_paid"] or 0),
+                "payments":    int(r["payments"] or 0),
+                "joined":      r["created_at"].strftime("%d %b %Y") if r["created_at"] else "—",
+                "deleted_at":  r["deleted_at"].strftime("%d %b %Y, %H:%M") if r["deleted_at"] else "—",
+                "deleted_by":  r["deleted_by"] or "—",
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        logger.exception("deleted organizations list failed")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch deleted organizations: {str(e)}")
+    finally:
+        cursor.close()
+        return_connection(conn)
+
+
 async def get_recent_orgs():
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -434,6 +608,7 @@ async def get_recent_orgs():
                 LIMIT 1
             ) sub ON true
             LEFT JOIN gen_plans gp ON gp.plan_id = sub.plan_id
+            WHERE COALESCE(o.status, 1) <> 2
             GROUP BY o.org_id, o.org_name, o.created_at, sub.status, gp.plan_name, sub.end_date
             ORDER BY o.created_at DESC
         """, (ist_today(),))

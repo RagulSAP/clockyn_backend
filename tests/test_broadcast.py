@@ -191,7 +191,7 @@ class TestAudienceSql:
         sql, params = build("admins", {})
         sql = code(sql)
         assert "COALESCE(o.status, 1) = 1" in sql and params == []
-        assert "(r.user_status = 1 OR (r.org_status <> 1 AND r.user_status = 0))" in sql          # never status 2
+        assert "(r.user_status = 1 OR (r.org_status NOT IN (1, 2) AND r.user_status = 0))" in sql          # never user status 2, never a soft-deleted organisation
         assert "JOIN users u ON u.org_id = g.org_id AND u.role_id = 1" in sql and "u.parent_id" not in sql   # admins only
         assert sql.startswith("WITH org AS (") and "SELECT r.user_id, r.org_id, r.role_id, r.org_name FROM rec r WHERE" in sql
 
@@ -203,7 +203,7 @@ class TestAudienceSql:
         else:
             assert "JOIN users u ON u.parent_id = g.org_id AND u.role_id = ANY(%s)" in code(sql) and params == [staff_roles]
 
-    @pytest.mark.parametrize("status, fragment", [("active", "COALESCE(o.status, 1) = 1"), ("inactive", "COALESCE(o.status, 1) <> 1")])
+    @pytest.mark.parametrize("status, fragment", [("active", "COALESCE(o.status, 1) = 1"), ("inactive", "COALESCE(o.status, 1) NOT IN (1, 2)")])
     def test_org_status(self, status, fragment):
         assert fragment in code(build("admins", {"org_status": status})[0])
 

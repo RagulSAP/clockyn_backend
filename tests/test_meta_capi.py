@@ -150,19 +150,20 @@ class Cur:
             seconds, rid = params
             next(r for r in db.log if r["id"] == rid)["next_attempt_at"] = db.now + timedelta(seconds=seconds)
         elif text.startswith("UPDATE meta_event_log SET status = 'sent'"):
-            attempts, trace, rid = params
+            attempts, trace, http_st, meta_resp, rid = params
             r = next(r for r in db.log if r["id"] == rid)
             r.update(status="sent", attempts=attempts, fbtrace_id=trace, last_error=None, next_attempt_at=None, sent_at=db.now)
         elif text.startswith("UPDATE meta_event_log SET status = 'skipped', last_error = %s"):
             error, rid = params
             next(r for r in db.log if r["id"] == rid).update(status="skipped", last_error=error, next_attempt_at=None)
         elif text.startswith("UPDATE meta_event_log SET status = 'failed'"):
-            attempts, error, trace, retry_in, _again, rid = params
+            attempts, error, trace, http_st, meta_resp, retry_in, _again, rid = params
             r = next(r for r in db.log if r["id"] == rid)
             r.update(status="failed", attempts=attempts, last_error=error, fbtrace_id=trace or r["fbtrace_id"],
                      next_attempt_at=None if retry_in is None else db.now + timedelta(seconds=retry_in))
-        elif text.startswith("SELECT event_key FROM meta_event_log WHERE"):
-            self.rows = [{"event_key": r["event_key"]} for r in db.log if db.due(r)][: params[0]]
+        elif text.startswith("SELECT event_key, event_name FROM meta_event_log WHERE"):
+            self.rows = [{"event_key": r["event_key"], "event_name": r.get("event_name", "Purchase")}
+                         for r in db.log if db.due(r)][: params[0]]
         elif text.startswith("SELECT o.razorpay_order_id FROM gen_orders o"):
             logged = {r["order_id"] for r in db.log}
             self.rows = [{"razorpay_order_id": o["razorpay_order_id"]} for o in db.orders.values()
@@ -775,9 +776,22 @@ def _create_block(text, table):
 
 def test_the_migration_the_baseline_and_the_fresh_file_define_the_same_tables():
     texts = {n: (ROOT / n).read_text(encoding="utf-8") for n in ("migrations/046_meta_capi.sql", "clockyn_ddl_latest.sql", "clockyn_ddl_fresh.sql")}
-    for table in ("meta_identity", "meta_event_log"):
-        assert _create_block(texts["migrations/046_meta_capi.sql"], table) == _create_block(texts["clockyn_ddl_latest.sql"], table) \
-            == _create_block(texts["clockyn_ddl_fresh.sql"], table)
+    # meta_identity is unchanged by later migrations: all three files must agree.
+    assert _create_block(texts["migrations/046_meta_capi.sql"], "meta_identity") \
+        == _create_block(texts["clockyn_ddl_latest.sql"], "meta_identity") \
+        == _create_block(texts["clockyn_ddl_fresh.sql"], "meta_identity")
+    # meta_event_log gained columns in migration 050: the two DDL files must agree with each other (the latest schema).
+    assert _create_block(texts["clockyn_ddl_latest.sql"], "meta_event_log") \
+        == _create_block(texts["clockyn_ddl_fresh.sql"], "meta_event_log"), \
+        "clockyn_ddl_latest and clockyn_ddl_fresh must define meta_event_log identically"
+    # The DDL files must have all base columns from migration 046.
+    base_046 = {"id", "event_key", "event_name", "order_id", "user_id", "org_id", "value", "currency", "status",
+                "attempts", "next_attempt_at", "last_error", "fbtrace_id", "created_at", "sent_at"}
+    ddl_cols = {c.split()[0] for c in _create_block(texts["clockyn_ddl_latest.sql"], "meta_event_log")}
+    assert base_046.issubset(ddl_cols), f"DDL missing base columns: {base_046 - ddl_cols}"
+    # The DDL files must also have the new columns from migration 050.
+    new_050 = {"payload_json", "http_status", "meta_response_json", "test_event", "updated_at"}
+    assert new_050.issubset(ddl_cols), f"DDL missing migration 050 columns: {new_050 - ddl_cols}"
     for name, text in texts.items():
         assert "meta_event_log_event_key_key UNIQUE (event_key)" in text and "meta_event_log_status_check CHECK (status IN ('pending', 'sent', 'failed', 'skipped'))" in text, name
         assert "CHECK (platform IN ('ios', 'android'))" in text and "ON DELETE CASCADE" in text, name

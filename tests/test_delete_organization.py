@@ -1,8 +1,7 @@
-"""Console > Organizations > Delete: `DELETE /gen-dashboard/organizations/{org_id}` now deletes the organisation COMPLETELY.
-
-It used to call update_org_status(org_id, 2), which switched the organisation off (org_info.status = 0) and marked its users deleted: the company
-stayed in the database and could be re-activated. DB-free: a scripted fake cursor answers the three lookups; the deletion helpers are replaced (their
-SQL is covered by tests/test_data_lifecycle.py, and against a real database by the check in the change notes).
+"""Console > Organizations > Delete > Hard delete: `DELETE /gen-dashboard/organizations/{org_id}` with mode "hard" deletes the organisation COMPLETELY
+(billing and every other row included, whatever ACCOUNT_DELETE_ANONYMISE says). The default mode "soft" only marks it deleted (see
+tests/test_soft_delete_organization_pg.py). DB-free: a scripted fake cursor answers the three lookups; the deletion helpers are replaced (their SQL
+is covered by tests/test_data_lifecycle.py and, against a real database, by tests/test_soft_delete_organization_pg.py).
 Run: python -m pytest tests/test_delete_organization.py -q
 """
 import asyncio
@@ -62,7 +61,7 @@ class Conn:
 
 @pytest.fixture
 def world(monkeypatch):
-    w = {"log": [], "user_deletions": [], "org_deletions": [], "faces": [], "logouts": [], "anonymise": False,
+    w = {"log": [], "user_deletions": [], "org_deletions": [], "purges": [], "faces": [], "logouts": [], "anonymise": False,
          "org": {"org_id": "orgA", "parent_id": "owner"}, "siblings": ["orgA"], "staff": ["s1", "s2"]}
     cur_holder = {}
 
@@ -70,13 +69,14 @@ def world(monkeypatch):
         cur_holder["cur"] = Cursor(w["org"], w["siblings"], w["staff"])
         return Conn(cur_holder["cur"], w["log"])
 
-    async def fake_delete_user_account(uid):
-        w["user_deletions"].append(uid)
-        return {"success": True, "message": "Account and all related data deleted successfully"}
+    def fake_hard_delete_account(cursor, uid, purge_residue=False):
+        w["user_deletions"].append((uid, purge_residue))
+        return [uid, "s1", "s2"]
 
     monkeypatch.setattr(cf, "get_db_connection", make_conn)
     monkeypatch.setattr(cf, "return_connection", lambda _c: None)
-    monkeypatch.setattr(cf, "delete_user_account", fake_delete_user_account)
+    monkeypatch.setattr(cf, "_hard_delete_account", fake_hard_delete_account)
+    monkeypatch.setattr(cf, "_purge_org_residue", lambda cur, org_ids, user_ids: w["purges"].append((list(org_ids), list(user_ids))))
     monkeypatch.setattr(cf, "_hard_delete_org", lambda cur, org_id: (w["org_deletions"].append(org_id), ["s1", "s2"])[1])
     monkeypatch.setattr(cf, "account_delete_anonymises", lambda: w["anonymise"])
     monkeypatch.setattr(cf.data_lifecycle, "remove_face_data", lambda uid: w["faces"].append(uid))
@@ -93,9 +93,10 @@ def world(monkeypatch):
 def test_the_owners_only_organization_is_deleted_completely_with_the_owner(world):
     out = asyncio.run(cf.delete_organization("orgA", "ops@clockyn"))
     assert out["success"] is True
-    assert world["user_deletions"] == ["owner"]                  # the same complete deletion as the owner's own account deletion
-    assert world["org_deletions"] == []                          # (which removes the organisation, its staff and the owner)
-    assert world["logouts"] == ["s1", "s2"]                      # live sessions of its staff end at once
+    assert world["user_deletions"] == [("owner", True)]          # the owner's whole account, WITH the billing and the other leftover rows
+    assert world["org_deletions"] == []                          # (the helper removes the organisation, its staff and the owner)
+    assert world["log"].count("commit") == 1                     # one transaction
+    assert world["faces"] == ["owner", "s1", "s2"] and world["logouts"] == ["s1", "s2"]   # live sessions of its staff end at once
 
 
 def test_one_of_several_organizations_deletes_only_that_one_and_keeps_the_owner(world):
@@ -105,16 +106,20 @@ def test_one_of_several_organizations_deletes_only_that_one_and_keeps_the_owner(
     assert world["user_deletions"] == []                         # the owner and orgB stay
     assert world["org_deletions"] == ["orgA"]
     assert ("referral", ["orgA"]) in world["log"] and world["log"].count("commit") == 1
+    assert world["purges"] == [(["orgA"], ["s1", "s2"])]         # billing and the other leftover rows of THAT organisation go too
     assert world["faces"] == ["s1", "s2"] and world["logouts"] == ["s1", "s2"]
 
 
-def test_several_organizations_while_anonymise_mode_is_on_is_refused_and_changes_nothing(world):
-    world["siblings"] = ["orgA", "orgB"]
+def test_the_hard_delete_is_complete_even_when_the_account_deletion_anonymises(world):
+    """ACCOUNT_DELETE_ANONYMISE is for the app-side account deletion; the Console's Hard delete promises nothing is left."""
     world["anonymise"] = True
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(cf.delete_organization("orgA", "ops@clockyn"))
-    assert exc.value.status_code == 400
-    assert world["user_deletions"] == [] and world["org_deletions"] == [] and world["logouts"] == []
+    world["siblings"] = ["orgA", "orgB"]
+    out = asyncio.run(cf.delete_organization("orgA", "ops@clockyn"))
+    assert out["success"] is True and world["org_deletions"] == ["orgA"] and world["purges"] == [(["orgA"], ["s1", "s2"])]
+    world["org_deletions"].clear(); world["purges"].clear()
+    world["siblings"] = ["orgA"]
+    asyncio.run(cf.delete_organization("orgA", "ops@clockyn"))
+    assert world["user_deletions"] == [("owner", True)]
 
 
 def test_an_unknown_organization_is_a_404_and_nothing_is_deleted(world):
@@ -152,8 +157,45 @@ def test_the_console_route_calls_the_complete_deletion_not_the_status_switch(mon
         return {"success": True}
 
     async def not_this(*_a, **_k):
-        raise AssertionError("the delete route must not only switch the organization off")
+        raise AssertionError("the hard delete route must not call the soft delete or the status switch")
     monkeypatch.setattr(cf, "delete_organization", fake)
     monkeypatch.setattr(gd, "update_org_status", not_this)
-    out = asyncio.run(gd.delete_org("orgA", gd.OrgStatusRequest(changed_by="ops@clockyn")))
+    monkeypatch.setattr(gd, "soft_delete_organization", not_this)
+    out = asyncio.run(gd.delete_org("orgA", gd.OrgDeleteRequest(changed_by="ops@clockyn", mode="hard")))
     assert out == {"success": True} and seen["args"] == ("orgA", "ops@clockyn")
+
+
+def test_the_delete_route_defaults_to_the_reversible_soft_delete(monkeypatch):
+    from router import gen_dashboard as gd
+    seen = {}
+
+    async def soft(org_id, changed_by):
+        seen["soft"] = (org_id, changed_by)
+        return {"success": True}
+
+    async def not_this(*_a, **_k):
+        raise AssertionError("a soft delete must not remove anything")
+    monkeypatch.setattr(gd, "soft_delete_organization", soft)
+    monkeypatch.setattr(cf, "delete_organization", not_this)
+    assert gd.OrgDeleteRequest(changed_by="ops").mode == "soft"                         # no mode sent: the safe, reversible one
+    assert asyncio.run(gd.delete_org("orgA", gd.OrgDeleteRequest(changed_by="ops@clockyn", mode="soft"))) == {"success": True}
+    assert seen["soft"] == ("orgA", "ops@clockyn")
+    with pytest.raises(Exception):
+        gd.OrgDeleteRequest(changed_by="ops", mode="purge")                              # only "soft" or "hard"
+
+
+def test_the_restore_and_deleted_list_routes_call_their_functions(monkeypatch):
+    from router import gen_dashboard as gd
+    seen = {}
+
+    async def restore(org_id, changed_by):
+        seen["restore"] = (org_id, changed_by)
+        return {"success": True}
+
+    async def listing():
+        return [{"org_id": "orgA"}]
+    monkeypatch.setattr(gd, "restore_organization", restore)
+    monkeypatch.setattr(gd, "get_deleted_organizations", listing)
+    assert asyncio.run(gd.restore_org("orgA", gd.OrgStatusRequest(changed_by="ops@clockyn"))) == {"success": True}
+    assert seen["restore"] == ("orgA", "ops@clockyn")
+    assert asyncio.run(gd.deleted_organizations()) == [{"org_id": "orgA"}]

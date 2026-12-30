@@ -13,9 +13,19 @@ import os
 
 logger = logging.getLogger(__name__)
 
+COMPANY_CREATED = "company_created"
 COMPANY_ACTIVATED = "company_activated"
 FIRST_PUNCH_IN = "first_punch_in"
-MILESTONES = (COMPANY_ACTIVATED, FIRST_PUNCH_IN)
+MILESTONES = (COMPANY_CREATED, COMPANY_ACTIVATED, FIRST_PUNCH_IN)
+
+
+def _schedule_capi(org_id: str, milestone: str) -> None:
+    """Fire-and-forget Meta CAPI send after a milestone is claimed. Never raises."""
+    try:
+        from services import meta_capi
+        meta_capi.schedule_milestone(org_id, milestone)
+    except Exception:
+        logger.exception("company milestone: could not schedule CAPI send for %s/%s", org_id, milestone)
 
 _DEFAULT_ACTIVATION_STAFF_THRESHOLD = 3
 
@@ -75,6 +85,8 @@ def record_staff_added(conn, cursor, org_id: str):
         if staff_count >= ACTIVATION_STAFF_THRESHOLD:
             activated = claim(cursor, org_id, COMPANY_ACTIVATED)
         conn.commit()
+        if activated:
+            _schedule_capi(org_id, COMPANY_ACTIVATED)
         return staff_count, activated
     except Exception:
         logger.exception("company milestone (company_activated) failed; staff creation is unaffected")
@@ -90,9 +102,29 @@ def record_punch_in(conn, cursor, org_id: str) -> bool:
     try:
         first = claim(cursor, org_id, FIRST_PUNCH_IN)
         conn.commit()
+        if first:
+            _schedule_capi(org_id, FIRST_PUNCH_IN)
         return first
     except Exception:
         logger.exception("company milestone (first_punch_in) failed; the punch is unaffected")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False
+
+
+def record_company_created(conn, cursor, org_id: str) -> bool:
+    """After the company registration commit: True only the first time (should always be True for a fresh org).
+    Sends CompleteRegistration to Meta CAPI. Never raises; own commit."""
+    try:
+        created = claim(cursor, org_id, COMPANY_CREATED)
+        conn.commit()
+        if created:
+            _schedule_capi(org_id, COMPANY_CREATED)
+        return created
+    except Exception:
+        logger.exception("company milestone (company_created) failed; registration is unaffected")
         try:
             conn.rollback()
         except Exception:

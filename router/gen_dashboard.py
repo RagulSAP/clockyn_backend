@@ -26,6 +26,9 @@ from core_functions.gen_dashboard_functions import (
     get_super_admin_stats,
     get_all_users,
     get_all_organizations,
+    get_deleted_organizations,
+    soft_delete_organization,
+    restore_organization,
     get_recent_orgs,
     get_recent_payments,
     get_plan_breakdown,
@@ -44,6 +47,7 @@ from core_functions.gen_dashboard_functions import (
     get_org_attendance_by_date,
     OrgUpdateRequest,
     OrgStatusRequest,
+    OrgDeleteRequest,
 )
 from core_functions.analytics_functions import clickstream_events, clickstream_summary, purge_clickstream
 from core_functions.referral_functions import (
@@ -90,6 +94,12 @@ async def all_organizations():
     return await get_all_organizations()
 
 
+@router.get("/organizations/deleted")
+async def deleted_organizations():
+    # Console > Organizations > Deleted tab: the soft-deleted organisations (org_info.status = 2)
+    return await get_deleted_organizations()
+
+
 @router.put("/organizations/{org_id}")
 async def edit_organization(org_id: str, data: OrgUpdateRequest):
     return await update_org_details(org_id, data)
@@ -131,11 +141,19 @@ async def deactivate_org(org_id: str, data: OrgStatusRequest):
 
 
 @router.delete("/organizations/{org_id}")
-async def delete_org(org_id: str, data: OrgStatusRequest):
-    # Console > Organizations > Delete. A COMPLETE deletion (rows removed, staff included). It used to call update_org_status(.., 2), which only
-    # switched the company off and marked its users deleted. Deactivate / activate stay on the two routes above.
+async def delete_org(org_id: str, data: OrgDeleteRequest):
+    # Console > Organizations > Delete, two modes. "soft" (the default): the organisation is only marked deleted (org_info.status = 2) and
+    # can be restored. "hard": a COMPLETE deletion (rows removed, staff included), also used by "Delete permanently" on the Deleted tab.
+    # Deactivate / activate stay on the two routes above.
+    if data.mode == "soft":
+        return await soft_delete_organization(org_id, data.changed_by)
     from core_functions.company_functions import delete_organization
     return await delete_organization(org_id, data.changed_by)
+
+
+@router.post("/organizations/{org_id}/restore")
+async def restore_org(org_id: str, data: OrgStatusRequest):
+    return await restore_organization(org_id, data.changed_by)
 
 
 @router.get("/org/{org_id}/info")
